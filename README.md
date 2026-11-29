@@ -2,7 +2,7 @@
 
 Комплексное open-source решение для вашего сервера Minecraft без сторонних бэкендов:
 1. **`launcher/`** — десктопный лаунчер на **Tauri v2** (Rust + HTML5/CSS3/Vanilla JS) с поддержкой **Fabric** и **NeoForge**, авторизацией **Ely.by OAuth2** (`authlib-injector`) и офлайн-режимом, счётчиком скорости/размера скачивания и проверкой места на диске.
-2. **`manifest-gen-gui/`** — графический менеджер сборки **Eternum Modpack Manager** (Tauri v2): выбор ядра (`Fabric` / `NeoForge` / `Forge` / вручную), автоподбор версий ядра под версию Minecraft, генерация `manifest.json`, двусторонняя синхронизация с GitHub и прямая публикация обновлений по токену **без необходимости устанавливать Git**.
+2. **`manifest-gen-gui/`** — графический менеджер сборки **Eternum Modpack Manager** (Tauri v2): выбор ядра (`Fabric` / `NeoForge` / `Forge` / вручную), автоподбор версий ядра под версию Minecraft, генерация `manifest.json`, синхронизация с GitLab и прямая публикация обновлений по токену **без необходимости устанавливать Git**.
 3. **`repo/`** — шаблон репозитория сборки (`repo_config.json`, `generate_manifest.py`, структура папок).
 4. **`preview_server.py`** — локальный HTTP-сервер для быстрого предпросмотра UI лаунчера в браузере.
 
@@ -11,7 +11,7 @@
 ## 📦 Готовые портативные сборки (Releases)
 
 Готовые портативные программы для **Windows** и **Linux** (без установщиков) собираются автоматически через CI/CD и доступны в обоих зеркалах:
-* **GitHub:** [`meed0ff/eternum-launcher`](https://github.com/meed0ff/eternum-launcher/releases)
+* **GitLab:** [`meed0ff/eternum-launcher`](https://gitlab.com/meed0ff/eternum-launcher/-/releases)
 * **GitLab (зеркало):** [`meed0ff/eternum-launcher`](https://gitlab.com/meed0ff/eternum-launcher/-/releases)
 
 Файлы в релизах:
@@ -33,10 +33,8 @@
 ## 💎 Как устроена работа со сборкой
 
 * **Никаких сторонних серверов и платного хостинга (+ зеркало GitLab):**
-  * Моды, которые есть на **Modrinth**, лаунчер скачивает напрямую с **`cdn.modrinth.com`** на максимальной скорости (они не занимают место в Git-репозитории).
-  * Кастомные моды (отсутствующие на Modrinth), конфиги (`config/`, `defaultconfigs/`), ресурспаки (`resourcepacks/`), шейдеры (`shaderpacks/`), скрипты (`kubejs/`, `datapacks/`), `options.txt`, `servers.dat`, ZIP-бандлы (`bundles/*.zip`) и сам `manifest.json` раздаются через **GitHub Raw** или **GitLab Raw** (`https://gitlab.com/meed0ff/eternum-modpack/-/raw/main/...`).
-  * В настройках лаунчера (`⚙`) можно выбрать основное зеркало (**GitHub** или **GitLab**). При сбое выбранного источника лаунчер автоматически переключается на резервное зеркало.
-  * Оба репозитория (`eternum-launcher` и `eternum-modpack`) асинхронно зеркалируются с GitHub на GitLab через GitHub Actions (`.github/workflows/mirror-gitlab.yml`).
+  * Все файлы сборки — моды (`mods/`), конфиги (`config/`, `defaultconfigs/`), ресурспаки (`resourcepacks/`), шейдеры (`shaderpacks/`), скрипты (`kubejs/`, `datapacks/`), `options.txt`, `servers.dat`, ZIP-бандлы (`bundles/*.zip`) и сам `manifest.json` — раздаются через **GitLab Raw** (`https://gitlab.com/meed0ff/eternum-modpack/-/raw/main/...`).
+  * Оба репозитория (`eternum-launcher` и `eternum-modpack`) живут на GitLab; сборка и релизы выполняются в GitLab CI (`.gitlab-ci.yml`).
   * Ванильный клиент, библиотеки и ассеты берутся с серверов **Mojang**, модлоадеры — с **Fabric Meta/Maven** и **NeoForged Maven**, Java — с **Adoptium** (`api.adoptium.net`).
 * **Авторизация и скины:**
   * **Ely.by OAuth2** + автоматическая загрузка `authlib-injector.jar` (`https://authlib-injector.yushi.moe/artifact/latest.json` с резервами BMCLAPI и GitHub Releases) и подключение к `https://authserver.ely.by`.
@@ -51,10 +49,10 @@
 
 ### Вариант 1: Без пересборки (прямо в интерфейсе лаунчера)
 1. Откройте лаунчер и нажмите **⚙ (Настройки)** в правом верхнем углу.
-2. Выберите **Источник скачивания (зеркало)**: **GitHub** (основной) или **GitLab (зеркало)** — ссылка переключится автоматически, а при проблемах с сетью сработает резервный откат на второе зеркало.
+2. В поле **URL манифеста** укажите ссылку на `manifest.json` в GitLab.
 3. При необходимости в поле **«URL манифеста»** вставьте ссылку на ваш `manifest.json`:
    ```text
-   https://raw.githubusercontent.com/<ВАШ_ЛОГИН>/<ВАШ_РЕПОЗИТОРИЙ>/main/manifest.json
+   https://gitlab.com/<ВАШ_ЛОГИН>/<ВАШ_РЕПОЗИТОРИЙ>/-/raw/main/manifest.json
    ```
    или для GitLab:
    ```text
@@ -79,13 +77,13 @@
 
 ## 🛠️ Как настроить Менеджер сборки под свой репозиторий
 
-Менеджер сборки (`manifest-gen-gui/`) позволяет обновлять сборку на **GitHub** и **GitLab** в 1 клик без терминала и установленного Git.
+Менеджер сборки (`manifest-gen-gui/`) позволяет обновлять сборку на **GitLab** в 1 клик без терминала и установленного Git.
 
 ### Настройка в интерфейсе программы (без правки кода)
-1. Создайте на **GitHub** и/или **GitLab** **публичный** репозиторий для вашей сборки (публичный нужен, чтобы лаунчер игроков мог свободно скачивать `manifest.json` и конфиги без токенов).
+1. Создайте на **GitLab** **публичный** репозиторий для вашей сборки (публичный нужен, чтобы лаунчер игроков мог свободно скачивать `manifest.json` и конфиги без токенов).
 2. Запустите **Eternum Modpack Manager**.
 3. В блоке **«1. Папка со сборкой»** выберите пустую или существующую папку сборки (**«📂 Обзор...»**).
-4. В блоке **«3. Платформа и доступ для загрузки»** выберите платформу (**GitHub** или **GitLab**), раскройте **«Параметры репозитория (владелец, имя, ветка)»** и укажите:
+4. В блоке **«3. Платформа и доступ для загрузки»** раскройте **«Параметры репозитория (владелец, имя, ветка)»** и укажите:
    * **Владелец (owner):** ваш логин/группа;
    * **Репозиторий:** имя вашего репозитория сборки;
    * **Ветка:** обычно `main`.
@@ -103,14 +101,14 @@
 Чтобы обновлять сборку могли только вы и доверенные люди (например, со-админы/подруга), а не кто угодно:
 
 1. **Добавьте человека в репозиторий:**
-   * **GitHub:** репозиторий сборки → **Settings → Collaborators → Add people** → доступ **Write**.
+   * **GitLab:** проект сборки → **Manage → Members → Invite members** → роль **Developer**.
    * **GitLab:** проект сборки → **Manage → Members → Invite members** → роль **Developer**.
 2. **Создайте ограниченный токен:**
-   * **GitHub:** `https://github.com/settings/tokens?type=beta` → **Generate new token** → **Only select repositories** (только репозиторий сборки) → **Contents: Read and write**.
+   * **GitLab:** `https://gitlab.com/-/user_settings/personal_access_tokens` → **Add new token** → скопы `api` (или `read_repository` + `write_repository`).
    * **GitLab:** **Personal/Project Access Token** с правами `api` (или `read_repository` + `write_repository`).
    * *(Альтернатива: владелец может сам выпустить такой токен на один репозиторий и передать помощнику — в любой момент его можно отозвать).*
 3. **Ввод в программе:**
-   * Помощник выбирает нужную вкладку (**GitHub** или **GitLab**), один раз вставляет токен и нажимает **«🔍 Проверить доступ»**.
+   * Помощник вставляет GitLab-токен и нажимает **«🔍 Проверить»**.
    * Токены сохраняются **только локально** на ПК пользователя (`%APPDATA%\EternumManifestGen\` на Windows, `~/.config/EternumManifestGen/` на Linux) и никогда не загружаются в репозиторий.
 4. **Защита от перезаписи чужих правок:**
    * Менеджер хранит состояние синхронизации в `.eternum-sync.json`. Если кто-то другой уже опубликовал новую версию сборки на сервере, программа заблокирует публикацию жёлтым баннером и предложит сначала нажать **«⬇ Скачать обновление и разблокировать»**.
@@ -121,12 +119,12 @@
 
 | Папка / файл | Источник скачивания у игроков | Назначение |
 |---|---|---|
-| `mods/*.jar` | **Modrinth CDN** (если найден по SHA-512) или **GitHub Raw** | Все моды сборки. Лишние `.jar` у игроков удаляются автоматически |
-| `config/`, `defaultconfigs/` | **GitHub Raw** | Конфиги модов |
-| `resourcepacks/`, `shaderpacks/` | **GitHub Raw** | Ресурспаки и шейдеры |
-| `kubejs/`, `datapacks/` | **GitHub Raw** | Скрипты KubeJS и датапаки |
-| `options.txt`, `servers.dat` | **GitHub Raw** | Настройки клиента и список серверов по умолчанию |
-| `bundles/*.zip` | **GitHub Raw** | Архивы для быстрой распаковки на клиенте (напр. `kubejs.zip` → `kubejs/`, `root.zip` → корень `.eternum/`) |
+| `mods/*.jar` | **GitLab Raw** | Все моды сборки. Лишние `.jar` у игроков удаляются автоматически |
+| `config/`, `defaultconfigs/` | **GitLab Raw** | Конфиги модов |
+| `resourcepacks/`, `shaderpacks/` | **GitLab Raw** | Ресурспаки и шейдеры |
+| `kubejs/`, `datapacks/` | **GitLab Raw** | Скрипты KubeJS и датапаки |
+| `options.txt`, `servers.dat` | **GitLab Raw** | Настройки клиента и список серверов по умолчанию |
+| `bundles/*.zip` | **GitLab Raw** | Архивы для быстрой распаковки на клиенте (напр. `kubejs.zip` → `kubejs/`, `root.zip` → корень `.eternum/`) |
 
 *(Настройка распаковки бандлов задаётся в `repo_config.json` → `bundles_extract_map`.)*
 

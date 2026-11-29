@@ -133,15 +133,14 @@ pub struct DownloadStats {
 #[derive(Debug, Serialize)]
 pub struct GenerateSummary {
     pub manifest_path: String,
-    pub modrinth_count: usize,
-    pub github_count: usize,
+    pub gitlab_count: usize,
     pub extra_count: usize,
     pub bundle_count: usize,
     pub total_files: usize,
 }
 
 #[derive(Debug, Serialize)]
-pub struct GithubAccessInfo {
+pub struct RepoAccessInfo {
     pub login: Option<String>,
     pub can_push: bool,
     pub private_repo: bool,
@@ -150,50 +149,23 @@ pub struct GithubAccessInfo {
 #[derive(Debug, Serialize)]
 pub struct PublishSummary {
     pub commit_sha: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub second_commit_sha: Option<String>,
     pub uploaded_count: usize,
     pub reused_count: usize,
     pub removed_count: usize,
     pub no_changes: bool,
     pub repo_url: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub second_repo_url: Option<String>,
-}
-
-fn default_provider() -> String {
-    "gitlab".into()
-}
-
-fn normalize_provider(_provider: Option<&str>) -> &'static str {
-    "gitlab"
-}
-
-fn normalize_publish_target(_provider: Option<&str>) -> &'static str {
-    "gitlab"
-}
-
-fn provider_label(provider: &str) -> &'static str {
-    if provider.eq_ignore_ascii_case("gitlab") {
-        "GitLab"
-    } else if provider.eq_ignore_ascii_case("both") {
-        "GitHub + GitLab"
-    } else {
-        "GitHub"
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncState {
-    #[serde(default = "default_provider")]
-    pub provider: String,
+    #[serde(default)]
     pub repo_owner: String,
+    #[serde(default)]
     pub repo_name: String,
+    #[serde(default)]
     pub branch: String,
     #[serde(default)]
     pub commit_sha: String,
-    #[serde(default)]
-    pub github_sha: Option<String>,
     #[serde(default)]
     pub gitlab_sha: Option<String>,
     #[serde(default)]
@@ -201,24 +173,10 @@ pub struct SyncState {
 }
 
 impl SyncState {
-    fn sha_for(&self, prov: &str) -> Option<&str> {
-        if prov.eq_ignore_ascii_case("gitlab") {
-            self.gitlab_sha.as_deref().or_else(|| {
-                if self.provider.eq_ignore_ascii_case("gitlab") && !self.commit_sha.is_empty() {
-                    Some(self.commit_sha.as_str())
-                } else {
-                    None
-                }
-            })
-        } else {
-            self.github_sha.as_deref().or_else(|| {
-                if !self.provider.eq_ignore_ascii_case("gitlab") && !self.commit_sha.is_empty() {
-                    Some(self.commit_sha.as_str())
-                } else {
-                    None
-                }
-            })
-        }
+    fn tracked_sha(&self) -> Option<&str> {
+        self.gitlab_sha
+            .as_deref()
+            .or_else(|| (!self.commit_sha.is_empty()).then_some(self.commit_sha.as_str()))
     }
 }
 
@@ -242,8 +200,7 @@ pub struct DownloadSummary {
     pub dir: String,
     pub commit_sha: String,
     pub pack_version: String,
-    pub downloaded_github: usize,
-    pub downloaded_modrinth: usize,
+    pub downloaded_repo: usize,
     pub skipped_cached: usize,
     pub removed_stale: usize,
 }
@@ -981,8 +938,7 @@ async fn cmd_generate_manifest(
     );
 
     let mut files_list = Vec::new();
-    let modrinth_count = 0usize;
-    let mut github_count = 0usize;
+    let mut gitlab_count = 0usize;
 
     for item in mods {
         let _ = app.emit(
@@ -1002,7 +958,7 @@ async fn cmd_generate_manifest(
             size: item.size,
             extract_to: None,
         });
-        github_count += 1;
+        gitlab_count += 1;
     }
 
     let _ = app.emit(
@@ -1164,8 +1120,7 @@ async fn cmd_generate_manifest(
 
     Ok(GenerateSummary {
         manifest_path: manifest_path.to_string_lossy().to_string(),
-        modrinth_count,
-        github_count,
+        gitlab_count,
         extra_count,
         bundle_count,
         total_files,
@@ -1173,12 +1128,8 @@ async fn cmd_generate_manifest(
 }
 
 fn token_file_path(provider: &str) -> Option<PathBuf> {
-    let filename = if provider.eq_ignore_ascii_case("gitlab") {
-        "gitlab_token.txt"
-    } else {
-        "github_token.txt"
-    };
-    ui_bridge::user_config_dir().map(|d| d.join("EternumManifestGen").join(filename))
+    let _ = provider;
+    ui_bridge::user_config_dir().map(|d| d.join("EternumManifestGen").join("gitlab_token.txt"))
 }
 
 fn load_token_for(provider: &str) -> String {
@@ -1208,16 +1159,6 @@ fn save_token_for(provider: &str, token: &str) -> Result<(), String> {
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-fn load_github_token() -> String {
-    load_token_for("github")
-}
-
-#[cfg_attr(feature = "desktop", tauri::command)]
-fn save_github_token(token: String) -> Result<(), String> {
-    save_token_for("github", &token)
-}
-
-#[cfg_attr(feature = "desktop", tauri::command)]
 fn load_gitlab_token() -> String {
     load_token_for("gitlab")
 }
@@ -1225,31 +1166,6 @@ fn load_gitlab_token() -> String {
 #[cfg_attr(feature = "desktop", tauri::command)]
 fn save_gitlab_token(token: String) -> Result<(), String> {
     save_token_for("gitlab", &token)
-}
-
-fn github_client_optional(token: &str) -> Result<reqwest::Client, String> {
-    use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION};
-    let mut headers = HeaderMap::new();
-    let trimmed = token.trim();
-    if !trimmed.is_empty() {
-        let auth_val = HeaderValue::from_str(&format!("Bearer {}", trimmed))
-            .map_err(|_| "Некорректные символы в GitHub токене.".to_string())?;
-        headers.insert(AUTHORIZATION, auth_val);
-    }
-    headers.insert(
-        ACCEPT,
-        HeaderValue::from_static("application/vnd.github+json"),
-    );
-    headers.insert(
-        "X-GitHub-Api-Version",
-        HeaderValue::from_static("2022-11-28"),
-    );
-
-    reqwest::Client::builder()
-        .user_agent(USER_AGENT)
-        .default_headers(headers)
-        .build()
-        .map_err(|e| e.to_string())
 }
 
 fn gitlab_project_id(owner: &str, repo: &str) -> String {
@@ -1345,8 +1261,7 @@ async fn fetch_gitlab_head_info(
         .to_string();
 
     Ok(RemoteHeadInfo {
-        commit_sha: commit_sha.clone(),
-        tree_sha: commit_sha,
+        commit_sha,
         message,
         author,
         date,
@@ -1463,20 +1378,7 @@ async fn estimate_gitlab_pack_sizes(
         total_pack_bytes = total_pack_bytes.saturating_add(size);
 
         let local_path = base_dir.join(rel_path);
-        let is_cached = if entry["source"].as_str() == Some("modrinth") {
-            let expected_sha256 = entry["sha256"].as_str().unwrap_or("");
-            if local_path.is_file() && !expected_sha256.is_empty() {
-                if fs::metadata(&local_path).map(|m| m.len()).unwrap_or(u64::MAX) == size {
-                    compute_hashes(&local_path)
-                        .map(|(sha256, _, _)| sha256.eq_ignore_ascii_case(expected_sha256))
-                        .unwrap_or(false)
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        } else if let Some(remote_sha) = remote_sha_map.get(rel_path) {
+        let is_cached = if let Some(remote_sha) = remote_sha_map.get(rel_path) {
             if local_path.is_file() {
                 if fs::metadata(&local_path).map(|m| m.len()).unwrap_or(u64::MAX) == size {
                     fs::read(&local_path)
@@ -1513,43 +1415,22 @@ fn write_sync_state(base_dir: &Path, state: &SyncState) -> Result<(), String> {
         .map_err(|e| format!("Не удалось сохранить состояние синхронизации: {}", e))
 }
 
-fn save_provider_sync_state(
+fn save_sync_state(
     base_dir: &Path,
-    prov: &str,
     owner: &str,
     repo: &str,
     branch: &str,
     commit_sha: &str,
     pack_version: &str,
 ) -> Result<(), String> {
-    let prev = read_sync_state(base_dir).filter(|s| {
-        s.repo_owner.eq_ignore_ascii_case(owner)
-            && s.repo_name.eq_ignore_ascii_case(repo)
-            && s.branch == branch
-    });
-    let mut github_sha = prev
-        .as_ref()
-        .and_then(|s| s.sha_for("github").map(|x| x.to_string()));
-    let mut gitlab_sha = prev
-        .as_ref()
-        .and_then(|s| s.sha_for("gitlab").map(|x| x.to_string()));
-
-    if prov.eq_ignore_ascii_case("gitlab") {
-        gitlab_sha = Some(commit_sha.to_string());
-    } else {
-        github_sha = Some(commit_sha.to_string());
-    }
-
     write_sync_state(
         base_dir,
         &SyncState {
-            provider: prov.to_string(),
             repo_owner: owner.to_string(),
             repo_name: repo.to_string(),
             branch: branch.to_string(),
             commit_sha: commit_sha.to_string(),
-            github_sha,
-            gitlab_sha,
+            gitlab_sha: Some(commit_sha.to_string()),
             pack_version: pack_version.to_string(),
         },
     )
@@ -1557,69 +1438,9 @@ fn save_provider_sync_state(
 
 struct RemoteHeadInfo {
     commit_sha: String,
-    tree_sha: String,
     message: String,
     author: String,
     date: String,
-}
-
-async fn fetch_remote_head_info(
-    client: &reqwest::Client,
-    owner: &str,
-    repo: &str,
-    branch: &str,
-) -> Result<RemoteHeadInfo, String> {
-    let url = format!(
-        "https://api.github.com/repos/{}/{}/commits/{}",
-        owner.trim(),
-        repo.trim(),
-        urlencoding::encode(branch.trim())
-    );
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| format!("Ошибка соединения с GitHub: {}", e))?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(map_github_http_error(status, &body, owner, repo));
-    }
-
-    let json: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let commit_sha = json["sha"]
-        .as_str()
-        .ok_or_else(|| "GitHub не вернул SHA последнего коммита.".to_string())?
-        .to_string();
-    let tree_sha = json["commit"]["tree"]["sha"]
-        .as_str()
-        .ok_or_else(|| "GitHub не вернул tree SHA коммита.".to_string())?
-        .to_string();
-    let message = json["commit"]["message"]
-        .as_str()
-        .unwrap_or("")
-        .lines()
-        .next()
-        .unwrap_or("")
-        .to_string();
-    let author = json["commit"]["author"]["name"]
-        .as_str()
-        .or_else(|| json["author"]["login"].as_str())
-        .unwrap_or("")
-        .to_string();
-    let date = json["commit"]["author"]["date"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
-
-    Ok(RemoteHeadInfo {
-        commit_sha,
-        tree_sha,
-        message,
-        author,
-        date,
-    })
 }
 
 fn compute_local_manifest_total_size(base_dir: &Path) -> Option<u64> {
@@ -1642,116 +1463,6 @@ fn compute_local_manifest_total_size(base_dir: &Path) -> Option<u64> {
     compute_local_pack_size(base_dir).ok()
 }
 
-async fn estimate_remote_pack_sizes(
-    client: &reqwest::Client,
-    base_dir: &Path,
-    owner: &str,
-    repo: &str,
-    commit_sha: &str,
-    tree_sha: &str,
-    existing_tree: Option<&Value>,
-) -> Option<(u64, u64)> {
-    let owned_tree;
-    let tree_json = match existing_tree {
-        Some(t) => t,
-        None => {
-            let tree_url = format!(
-                "https://api.github.com/repos/{}/{}/git/trees/{}?recursive=1",
-                owner, repo, tree_sha
-            );
-            let resp = client.get(&tree_url).send().await.ok()?;
-            if !resp.status().is_success() {
-                return None;
-            }
-            owned_tree = resp.json::<Value>().await.ok()?;
-            &owned_tree
-        }
-    };
-
-    let items = tree_json["tree"].as_array()?;
-    let mut total_pack_bytes: u64 = 0;
-    let mut needed_bytes: u64 = 0;
-    let mut has_manifest = false;
-
-    for item in items {
-        if item["type"].as_str() != Some("blob") {
-            continue;
-        }
-        let Some(path) = item["path"].as_str() else {
-            continue;
-        };
-        if path == MANIFEST_FILE {
-            has_manifest = true;
-        }
-        if !is_managed_pack_path(path) {
-            continue;
-        }
-        let size = item["size"].as_u64().unwrap_or(0);
-        let remote_sha = item["sha"].as_str().unwrap_or("");
-        total_pack_bytes = total_pack_bytes.saturating_add(size);
-
-        let local_path = base_dir.join(path);
-        let is_cached = if local_path.is_file() {
-            if fs::metadata(&local_path).map(|m| m.len()).unwrap_or(u64::MAX) == size {
-                fs::read(&local_path)
-                    .map(|bytes| compute_git_blob_sha1(&bytes) == remote_sha)
-                    .unwrap_or(false)
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if !is_cached {
-            needed_bytes = needed_bytes.saturating_add(size);
-        }
-    }
-
-    if has_manifest {
-        let manifest_url = format!(
-            "https://raw.githubusercontent.com/{}/{}/{}/{}",
-            owner, repo, commit_sha, MANIFEST_FILE
-        );
-        if let Ok(resp) = client.get(&manifest_url).send().await {
-            if resp.status().is_success() {
-                if let Ok(manifest_val) = resp.json::<Value>().await {
-                    if let Some(files) = manifest_val["files"].as_array() {
-                        for entry in files {
-                            if entry["source"].as_str() != Some("modrinth") {
-                                continue;
-                            }
-                            let Some(rel_path) = entry["path"].as_str() else {
-                                continue;
-                            };
-                            let size = entry["size"].as_u64().unwrap_or(0);
-                            let expected_sha256 = entry["sha256"].as_str().unwrap_or("");
-                            total_pack_bytes = total_pack_bytes.saturating_add(size);
-
-                            let local_path = base_dir.join(rel_path);
-                            let is_cached = if local_path.is_file() && !expected_sha256.is_empty() {
-                                if fs::metadata(&local_path).map(|m| m.len()).unwrap_or(u64::MAX) == size {
-                                    compute_hashes(&local_path)
-                                        .map(|(sha256, _, _)| sha256.eq_ignore_ascii_case(expected_sha256))
-                                        .unwrap_or(false)
-                                } else {
-                                    false
-                                }
-                            } else {
-                                false
-                            };
-                            if !is_cached {
-                                needed_bytes = needed_bytes.saturating_add(size);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    Some((total_pack_bytes, needed_bytes))
-}
-
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn check_remote_sync(
     dir: String,
@@ -1759,10 +1470,7 @@ async fn check_remote_sync(
     repo: String,
     branch: String,
     token: String,
-    provider: Option<String>,
 ) -> Result<SyncCheckResult, String> {
-    let prov = normalize_provider(provider.as_deref());
-    let label = provider_label(prov);
     let base_dir = PathBuf::from(dir.trim());
     let free_disk_bytes = get_available_disk_space(&base_dir);
     let owner = owner.trim();
@@ -1776,7 +1484,7 @@ async fn check_remote_sync(
             remote_message: None,
             remote_author: None,
             remote_date: None,
-            message: format!("Укажите владельца, репозиторий и ветку {}.", label),
+            message: "Укажите владельца, репозиторий и ветку GitLab.".into(),
             total_pack_bytes: compute_local_manifest_total_size(&base_dir),
             needed_bytes: None,
             free_disk_bytes,
@@ -1784,16 +1492,8 @@ async fn check_remote_sync(
         });
     }
 
-    let client = if prov == "gitlab" {
-        gitlab_client_optional(&token)?
-    } else {
-        github_client_optional(&token)?
-    };
-    let head = match if prov == "gitlab" {
-        fetch_gitlab_head_info(&client, owner, repo, branch).await
-    } else {
-        fetch_remote_head_info(&client, owner, repo, branch).await
-    } {
+    let client = gitlab_client_optional(&token)?;
+    let head = match fetch_gitlab_head_info(&client, owner, repo, branch).await {
         Ok(h) => h,
         Err(err) => {
             return Ok(SyncCheckResult {
@@ -1817,7 +1517,7 @@ async fn check_remote_sync(
             && local_state.repo_name.eq_ignore_ascii_case(repo)
             && local_state.branch == branch;
         let tracked_sha = if same_repo {
-            local_state.sha_for(prov).map(|s| s.to_string())
+            local_state.tracked_sha().map(|s| s.to_string())
         } else {
             None
         };
@@ -1831,7 +1531,7 @@ async fn check_remote_sync(
                     remote_message: Some(head.message),
                     remote_author: Some(head.author),
                     remote_date: Some(head.date),
-                    message: format!("Сборка актуальна и синхронизирована с {}.", label),
+                    message: "Сборка актуальна и синхронизирована с GitLab.".into(),
                     total_pack_bytes: compute_local_manifest_total_size(&base_dir),
                     needed_bytes: Some(0),
                     free_disk_bytes,
@@ -1839,32 +1539,19 @@ async fn check_remote_sync(
                 });
             }
 
-            let sizes = if prov == "gitlab" {
-                match fetch_gitlab_tree_items(&client, owner, repo, &head.commit_sha).await {
-                    Ok(items) => {
-                        estimate_gitlab_pack_sizes(
-                            &client,
-                            &base_dir,
-                            owner,
-                            repo,
-                            &head.commit_sha,
-                            &items,
-                        )
-                        .await
-                    }
-                    Err(_) => None,
+            let sizes = match fetch_gitlab_tree_items(&client, owner, repo, &head.commit_sha).await {
+                Ok(items) => {
+                    estimate_gitlab_pack_sizes(
+                        &client,
+                        &base_dir,
+                        owner,
+                        repo,
+                        &head.commit_sha,
+                        &items,
+                    )
+                    .await
                 }
-            } else {
-                estimate_remote_pack_sizes(
-                    &client,
-                    &base_dir,
-                    owner,
-                    repo,
-                    &head.commit_sha,
-                    &head.tree_sha,
-                    None,
-                )
-                .await
+                Err(_) => None,
             };
             let total_pack_bytes = sizes.map(|(t, _)| t);
             let needed_bytes = sizes.map(|(_, n)| n);
@@ -1880,10 +1567,7 @@ async fn check_remote_sync(
                 remote_message: Some(head.message),
                 remote_author: Some(head.author),
                 remote_date: Some(head.date),
-                message: format!(
-                    "На {} обнаружено обновление сборки! Скачайте его перед продолжением работы.",
-                    label
-                ),
+                message: "На GitLab обнаружено обновление сборки! Скачайте его перед продолжением работы.".into(),
                 total_pack_bytes,
                 needed_bytes,
                 free_disk_bytes,
@@ -1892,42 +1576,17 @@ async fn check_remote_sync(
         }
     }
 
-    // Если .eternum-sync.json ещё нет или сменилась платформа, проверяем manifest.json в удалённом дереве.
-    let (tree_json_opt, gitlab_tree_opt) = if prov == "gitlab" {
-        let items = fetch_gitlab_tree_items(&client, owner, repo, &head.commit_sha)
-            .await
-            .ok();
-        (None, items)
-    } else {
-        let tree_url = format!(
-            "https://api.github.com/repos/{}/{}/git/trees/{}?recursive=1",
-            owner, repo, head.tree_sha
-        );
-        let tree_resp = client.get(&tree_url).send().await;
-        let tree_json_opt: Option<Value> = match tree_resp {
-            Ok(r) if r.status().is_success() => r.json::<Value>().await.ok(),
-            _ => None,
-        };
-        (tree_json_opt, None)
-    };
+    // Если .eternum-sync.json ещё нет — проверяем manifest.json в удалённом дереве.
+    let gitlab_tree_opt = fetch_gitlab_tree_items(&client, owner, repo, &head.commit_sha)
+        .await
+        .ok();
 
-    let remote_manifest_sha = if prov == "gitlab" {
-        gitlab_tree_opt.as_ref().and_then(|items| {
-            items
-                .iter()
-                .find(|(p, _, _)| p == MANIFEST_FILE)
-                .map(|(_, sha, _)| sha.clone())
-        })
-    } else {
-        tree_json_opt.as_ref().and_then(|tree_json| {
-            tree_json["tree"].as_array().and_then(|arr| {
-                arr.iter()
-                    .find(|item| item["path"].as_str() == Some(MANIFEST_FILE))
-                    .and_then(|item| item["sha"].as_str())
-                    .map(|s| s.to_string())
-            })
-        })
-    };
+    let remote_manifest_sha = gitlab_tree_opt.as_ref().and_then(|items| {
+        items
+            .iter()
+            .find(|(p, _, _)| p == MANIFEST_FILE)
+            .map(|(_, sha, _)| sha.clone())
+    });
 
     let Some(remote_m_sha) = remote_manifest_sha else {
         return Ok(SyncCheckResult {
@@ -1937,10 +1596,7 @@ async fn check_remote_sync(
             remote_message: Some(head.message),
             remote_author: Some(head.author),
             remote_date: Some(head.date),
-            message: format!(
-                "Репозиторий {} пока не содержит manifest.json — можно выполнить первую публикацию.",
-                label
-            ),
+            message: "Репозиторий GitLab пока не содержит manifest.json — можно выполнить первую публикацию.".into(),
             total_pack_bytes: compute_local_manifest_total_size(&base_dir),
             needed_bytes: Some(0),
             free_disk_bytes,
@@ -1957,9 +1613,8 @@ async fn check_remote_sync(
                     .and_then(|s| serde_json::from_str::<RepoConfig>(&s).ok())
                     .map(|c| c.pack_version)
                     .unwrap_or_default();
-                let _ = save_provider_sync_state(
+                let _ = save_sync_state(
                     &base_dir,
-                    prov,
                     owner,
                     repo,
                     branch,
@@ -1973,7 +1628,7 @@ async fn check_remote_sync(
                     remote_message: Some(head.message),
                     remote_author: Some(head.author),
                     remote_date: Some(head.date),
-                    message: format!("Локальная сборка совпадает с версией на {}.", label),
+                    message: "Локальная сборка совпадает с версией на GitLab.".into(),
                     total_pack_bytes: compute_local_manifest_total_size(&base_dir),
                     needed_bytes: Some(0),
                     free_disk_bytes,
@@ -1983,25 +1638,12 @@ async fn check_remote_sync(
         }
     }
 
-    let sizes = if prov == "gitlab" {
-        match gitlab_tree_opt.as_ref() {
-            Some(items) => {
-                estimate_gitlab_pack_sizes(&client, &base_dir, owner, repo, &head.commit_sha, items)
-                    .await
-            }
-            None => None,
+    let sizes = match gitlab_tree_opt.as_ref() {
+        Some(items) => {
+            estimate_gitlab_pack_sizes(&client, &base_dir, owner, repo, &head.commit_sha, items)
+                .await
         }
-    } else {
-        estimate_remote_pack_sizes(
-            &client,
-            &base_dir,
-            owner,
-            repo,
-            &head.commit_sha,
-            &head.tree_sha,
-            tree_json_opt.as_ref(),
-        )
-        .await
+        None => None,
     };
     let total_pack_bytes = sizes.map(|(t, _)| t);
     let needed_bytes = sizes.map(|(_, n)| n);
@@ -2017,33 +1659,12 @@ async fn check_remote_sync(
         remote_message: Some(head.message),
         remote_author: Some(head.author),
         remote_date: Some(head.date),
-        message: format!(
-            "На {} уже есть опубликованная сборка, но локальная папка не синхронизирована. Скачайте обновление перед продолжением.",
-            label
-        ),
+        message: "На GitLab уже есть опубликованная сборка, но локальная папка не синхронизирована. Скачайте обновление перед продолжением.".into(),
         total_pack_bytes,
         needed_bytes,
         free_disk_bytes,
         enough_disk_space,
     })
-}
-
-async fn download_raw_bytes(
-    client: &reqwest::Client,
-    url: &str,
-) -> Result<Vec<u8>, String> {
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("Ошибка загрузки {}: {}", url, e))?;
-    if !resp.status().is_success() {
-        return Err(format!("Ошибка HTTP {} при скачивании {}", resp.status(), url));
-    }
-    resp.bytes()
-        .await
-        .map(|b| b.to_vec())
-        .map_err(|e| format!("Ошибка чтения ответа {}: {}", url, e))
 }
 
 async fn download_raw_bytes_stream(
@@ -2145,6 +1766,242 @@ async fn download_raw_bytes_stream(
     Ok(buf)
 }
 
+async fn download_modpack(
+    app: UiHandle,
+    dir: String,
+    owner: String,
+    repo: String,
+    branch: String,
+    token: String,
+) -> Result<DownloadSummary, String> {
+    let base_dir = PathBuf::from(dir.trim());
+    let owner = owner.trim();
+    let repo = repo.trim();
+    let branch = branch.trim();
+    if owner.is_empty() || repo.is_empty() || branch.is_empty() {
+        return Err("Укажите владельца, репозиторий и ветку GitLab.".into());
+    }
+
+    fs::create_dir_all(&base_dir)
+        .map_err(|e| format!("Не удалось создать папку {}: {}", base_dir.display(), e))?;
+
+    let client = gitlab_client_optional(&token)?;
+
+    let _ = app.emit(
+        "gen-progress",
+        GenProgress {
+            percent: 5,
+            status: format!("Подключение к GitLab ({}/{})...", owner, repo),
+            log: Some(format!(
+                "☁ Получение данных сборки из GitLab {}/{} ({})",
+                owner, repo, branch
+            )),
+        },
+    );
+
+    let head = fetch_gitlab_head_info(&client, owner, repo, branch).await?;
+    let tree_items = fetch_gitlab_tree_items(&client, owner, repo, &head.commit_sha).await?;
+
+    let mut remote_files: Vec<(String, String, u64)> = Vec::new(); // (rel_path, blob_sha, size)
+    for (path, sha, _) in tree_items {
+        if is_managed_pack_path(&path) {
+            remote_files.push((path, sha, 0));
+        }
+    }
+    if remote_files.is_empty() {
+        return Err("В указанном репозитории пока нет файлов сборки.".into());
+    }
+
+    let mut downloaded_repo = 0usize;
+    let mut skipped_cached = 0usize;
+
+    let mut expected_paths: HashSet<String> = HashSet::new();
+    let mut to_download: Vec<(String, String, u64)> = Vec::new();
+    let mut manifest_meta: HashMap<String, u64> = HashMap::new();
+
+    for (rel_path, blob_sha, size) in remote_files {
+        let local_path = base_dir.join(&rel_path);
+        let is_cached = local_path.is_file()
+            && fs::read(&local_path)
+                .map(|bytes| compute_git_blob_sha1(&bytes) == blob_sha)
+                .unwrap_or(false);
+        if is_cached {
+            if rel_path == MANIFEST_FILE {
+                if let Ok(raw) = fs::read_to_string(&local_path) {
+                    if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                        if let Some(files) = val["files"].as_array() {
+                            for entry in files {
+                                if let (Some(p), Some(s)) =
+                                    (entry["path"].as_str(), entry["size"].as_u64())
+                                {
+                                    manifest_meta.insert(p.to_string(), s);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            skipped_cached += 1;
+            expected_paths.insert(rel_path);
+        } else {
+            to_download.push((rel_path, blob_sha, size));
+        }
+    }
+
+    // manifest.json скачиваем первым, чтобы знать точные размеры файлов
+    to_download.sort_by_key(|(p, _, _)| if p == MANIFEST_FILE { 0 } else { 1 });
+
+    let mut total_pack_bytes: u64 = 0;
+    for (rel_path, _, size) in &to_download {
+        let known = if *size > 0 {
+            *size
+        } else {
+            manifest_meta.get(rel_path).copied().unwrap_or(0)
+        };
+        total_pack_bytes = total_pack_bytes.saturating_add(known);
+        expected_paths.insert(rel_path.clone());
+    }
+
+    let total_download_bytes = total_pack_bytes;
+    if let Some(free_bytes) = get_available_disk_space(&base_dir) {
+        if free_bytes < total_download_bytes {
+            return Err(format!(
+                "Недостаточно свободного места на диске! Нужно: {}, доступно: {}.",
+                format_bytes_ru(total_download_bytes),
+                format_bytes_ru(free_bytes)
+            ));
+        }
+    }
+
+    let mut pack_version = String::new();
+    if let Ok(raw) = fs::read_to_string(base_dir.join(MANIFEST_FILE)) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            pack_version = val["packVersion"].as_str().unwrap_or("").to_string();
+        }
+    }
+
+    let mut total_downloaded_bytes: u64 = 0;
+    let mut smooth_speed_bps: u64 = 0;
+    let total_files = to_download.len();
+
+    for (idx, (rel_path, _, known_size)) in to_download.iter().enumerate() {
+        let pct = if total_download_bytes > 0 {
+            10 + (((total_downloaded_bytes as f64 / total_download_bytes as f64) * 80.0) as u32)
+        } else {
+            10 + ((idx as f32 / total_files.max(1) as f32) * 80.0) as u32
+        };
+        let _ = app.emit(
+            "gen-progress",
+            GenProgress {
+                percent: pct.min(92),
+                status: format!("Скачивание из GitLab ({}/{}): {}", idx + 1, total_files, rel_path),
+                log: Some(format!("⬇ GitLab: {} ({})", rel_path, format_bytes_ru(*known_size))),
+            },
+        );
+
+        let url = make_gitlab_raw_api_url(owner, repo, &head.commit_sha, rel_path);
+        let bytes = download_raw_bytes_stream(
+            &app,
+            &client,
+            &url,
+            rel_path,
+            *known_size,
+            total_downloaded_bytes,
+            total_download_bytes,
+            &mut smooth_speed_bps,
+        )
+        .await?;
+        total_downloaded_bytes = total_downloaded_bytes.saturating_add(bytes.len() as u64);
+
+        let local_path = base_dir.join(rel_path);
+        if let Some(parent) = local_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        fs::write(&local_path, &bytes)
+            .map_err(|e| format!("Не удалось записать {}: {}", local_path.display(), e))?;
+
+        if rel_path == MANIFEST_FILE {
+            if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+                pack_version = val["packVersion"].as_str().unwrap_or("").to_string();
+            }
+        }
+        downloaded_repo += 1;
+    }
+
+    if pack_version.is_empty() {
+        pack_version = fs::read_to_string(base_dir.join(CONFIG_FILE))
+            .ok()
+            .and_then(|s| serde_json::from_str::<RepoConfig>(&s).ok())
+            .map(|c| c.pack_version)
+            .unwrap_or_default();
+    }
+
+    // Удаляем локальные файлы сборки, которых больше нет в удалённой версии
+    let mut removed_stale = 0usize;
+    for local_rel in collect_managed_local_files(&base_dir)? {
+        if !expected_paths.contains(&local_rel) {
+            let full = base_dir.join(&local_rel);
+            if full.is_file() && fs::remove_file(&full).is_ok() {
+                removed_stale += 1;
+            }
+        }
+    }
+
+    save_sync_state(&base_dir, owner, repo, branch, &head.commit_sha, &pack_version)?;
+
+    let _ = app.emit(
+        "gen-progress",
+        GenProgress {
+            percent: 100,
+            status: "Сборка успешно синхронизирована с GitLab!".into(),
+            log: Some(format!(
+                "✅ Готово! Коммит {}: скачано с GitLab {}, из кэша {}, удалено устаревших {}",
+                &head.commit_sha[..7.min(head.commit_sha.len())],
+                downloaded_repo,
+                skipped_cached,
+                removed_stale
+            )),
+        },
+    );
+
+    Ok(DownloadSummary {
+        dir: base_dir.to_string_lossy().to_string(),
+        commit_sha: head.commit_sha,
+        pack_version,
+        downloaded_repo,
+        skipped_cached,
+        removed_stale,
+    })
+}
+
+fn compute_git_blob_sha1(bytes: &[u8]) -> String {
+    let mut hasher = Sha1::new();
+    let header = format!("blob {}\0", bytes.len());
+    hasher.update(header.as_bytes());
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
+fn is_managed_pack_path(path: &str) -> bool {
+    if path == "manifest.json" || path == "repo_config.json" || EXTRA_ROOT_FILES.contains(&path) {
+        return true;
+    }
+    if path.ends_with("/.gitkeep") || path == ".gitkeep" {
+        return false;
+    }
+    path.starts_with("mods/")
+        || path.starts_with("bundles/")
+        || EXTRA_DIRS
+            .iter()
+            .any(|dir| path.starts_with(&format!("{}/", dir)))
+}
+
+/// Все записи манифеста раздаются из репозитория GitLab, поэтому публикуются все,
+/// у кого есть путь. Проверка исключает лишь записи без path.
+fn is_repo_hosted_entry(entry: &Value) -> bool {
+    entry["path"].as_str().is_some()
+}
+
 fn collect_managed_local_files(base_dir: &Path) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for root_file in EXTRA_ROOT_FILES {
@@ -2171,576 +2028,97 @@ fn collect_managed_local_files(base_dir: &Path) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-async fn cmd_download_modpack_from_github(
-    app: UiHandle,
-    dir: String,
-    owner: String,
-    repo: String,
-    branch: String,
-    token: String,
-    provider: Option<String>,
-) -> Result<DownloadSummary, String> {
-    let prov = normalize_provider(provider.as_deref());
-    let label = provider_label(prov);
-    let base_dir = PathBuf::from(dir.trim());
-    let owner = owner.trim();
-    let repo = repo.trim();
-    let branch = branch.trim();
-    if owner.is_empty() || repo.is_empty() || branch.is_empty() {
-        return Err(format!("Укажите владельца, репозиторий и ветку {}.", label));
-    }
-
-    fs::create_dir_all(&base_dir)
-        .map_err(|e| format!("Не удалось создать папку {}: {}", base_dir.display(), e))?;
-
-    let gh_client = if prov == "gitlab" {
-        gitlab_client_optional(&token)?
-    } else {
-        github_client_optional(&token)?
-    };
-    let cdn_client = reqwest::Client::builder()
-        .user_agent(USER_AGENT)
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    let _ = app.emit(
-        "gen-progress",
-        GenProgress {
-            percent: 5,
-            status: format!("Подключение к {} ({}/{})...", label, owner, repo),
-            log: Some(format!(
-                "☁ Получение данных сборки из {} {}/{} ({})",
-                label, owner, repo, branch
-            )),
-        },
-    );
-
-    let head = if prov == "gitlab" {
-        fetch_gitlab_head_info(&gh_client, owner, repo, branch).await?
-    } else {
-        fetch_remote_head_info(&gh_client, owner, repo, branch).await?
-    };
-
-    let mut github_tree_files: Vec<(String, String, u64)> = Vec::new(); // (rel_path, blob_sha, size)
-    if prov == "gitlab" {
-        let tree_items = fetch_gitlab_tree_items(&gh_client, owner, repo, &head.commit_sha).await?;
-        for (path, sha, _) in tree_items {
-            if is_managed_pack_path(&path) {
-                github_tree_files.push((path, sha, 0));
-            }
-        }
-    } else {
-        let tree_url = format!(
-            "https://api.github.com/repos/{}/{}/git/trees/{}?recursive=1",
-            owner, repo, head.tree_sha
-        );
-        let tree_resp = gh_client
-            .get(&tree_url)
-            .send()
-            .await
-            .map_err(|e| format!("Ошибка получения дерева файлов: {}", e))?;
-        if !tree_resp.status().is_success() {
-            let status = tree_resp.status();
-            let body = tree_resp.text().await.unwrap_or_default();
-            return Err(map_github_http_error(status, &body, owner, repo));
-        }
-        let tree_json: Value = tree_resp.json().await.map_err(|e| e.to_string())?;
-
-        if let Some(items) = tree_json["tree"].as_array() {
-            for item in items {
-                if item["type"].as_str() != Some("blob") {
-                    continue;
-                }
-                let Some(path) = item["path"].as_str() else {
-                    continue;
-                };
-                let Some(sha) = item["sha"].as_str() else {
-                    continue;
-                };
-                let size = item["size"].as_u64().unwrap_or(0);
-                if is_managed_pack_path(path) {
-                    github_tree_files.push((path.to_string(), sha.to_string(), size));
-                }
-            }
-        }
-    }
-
-    if github_tree_files.is_empty() {
-        return Err("В указанном репозитории пока нет файлов сборки.".into());
-    }
-
-    let make_commit_raw_url = |rel_path: &str| -> String {
-        if prov == "gitlab" {
-            return make_gitlab_raw_api_url(owner, repo, &head.commit_sha, rel_path);
-        }
-        let encoded: String = rel_path
-            .split('/')
-            .map(|seg| urlencoding::encode(seg).into_owned())
-            .collect::<Vec<_>>()
-            .join("/");
-        format!(
-            "https://raw.githubusercontent.com/{}/{}/{}/{}",
-            owner, repo, head.commit_sha, encoded
-        )
-    };
-
-    let mut downloaded_github = 0usize;
-    let mut downloaded_modrinth = 0usize;
-    let mut skipped_cached = 0usize;
-
-    let mut expected_paths: HashSet<String> = HashSet::new();
-    let mut gh_to_download: Vec<(String, u64)> = Vec::new();
-    let mut total_pack_bytes: u64 = 0;
-
-    for (rel_path, remote_blob_sha, size) in &github_tree_files {
-        expected_paths.insert(rel_path.clone());
-        total_pack_bytes = total_pack_bytes.saturating_add(*size);
-        let local_path = base_dir.join(rel_path);
-        let is_cached = if local_path.is_file() {
-            fs::read(&local_path)
-                .map(|bytes| &compute_git_blob_sha1(&bytes) == remote_blob_sha)
-                .unwrap_or(false)
-        } else {
-            false
-        };
-        if is_cached {
-            skipped_cached += 1;
-        } else {
-            gh_to_download.push((rel_path.clone(), *size));
-        }
-    }
-
-    // Если manifest.json нужно скачать, скачиваем его первым, чтобы заранее знать размер всех Modrinth-модов и проверить место на диске
-    let mut modrinth_entries: Vec<(String, String, String, u64)> = Vec::new();
-    let mut pack_version = String::new();
-    let mut manifest_val_opt: Option<Value> = None;
-    let manifest_in_gh_download = gh_to_download.iter().any(|(p, _)| p == MANIFEST_FILE);
-    if manifest_in_gh_download {
-        let m_url = make_commit_raw_url(MANIFEST_FILE);
-        let m_bytes = download_raw_bytes(&gh_client, &m_url).await?;
-        let m_path = base_dir.join(MANIFEST_FILE);
-        if let Some(parent) = m_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        fs::write(&m_path, &m_bytes)
-            .map_err(|e| format!("Не удалось записать {}: {}", m_path.display(), e))?;
-        downloaded_github += 1;
-        gh_to_download.retain(|(p, _)| p != MANIFEST_FILE);
-        if let Ok(raw) = String::from_utf8(m_bytes) {
-            manifest_val_opt = serde_json::from_str::<Value>(&raw).ok();
-        }
-    } else if base_dir.join(MANIFEST_FILE).is_file() {
-        if let Ok(raw) = fs::read_to_string(base_dir.join(MANIFEST_FILE)) {
-            manifest_val_opt = serde_json::from_str::<Value>(&raw).ok();
-        }
-    }
-
-    let mut manifest_size_map: HashMap<String, u64> = HashMap::new();
-    if let Some(manifest_val) = manifest_val_opt {
-        if let Some(pv) = manifest_val["packVersion"].as_str() {
-            pack_version = pv.to_string();
-        }
-        if let Some(files) = manifest_val["files"].as_array() {
-            for entry in files {
-                let Some(rel_path) = entry["path"].as_str() else {
-                    continue;
-                };
-                let size = entry["size"].as_u64().unwrap_or(0);
-                manifest_size_map.insert(rel_path.to_string(), size);
-                expected_paths.insert(rel_path.to_string());
-                if entry["source"].as_str() == Some("modrinth") {
-                    if let Some(url) = entry["url"].as_str() {
-                        let sha256 = entry["sha256"].as_str().unwrap_or("").to_string();
-                        total_pack_bytes = total_pack_bytes.saturating_add(size);
-                        modrinth_entries.push((rel_path.to_string(), url.to_string(), sha256, size));
-                    }
-                }
-            }
-        }
-    }
-
-    for (rel_path, size) in &mut gh_to_download {
-        if *size == 0 {
-            if let Some(&mapped_size) = manifest_size_map.get(rel_path) {
-                *size = mapped_size;
-                total_pack_bytes = total_pack_bytes.saturating_add(mapped_size);
-            }
-        }
-    }
-
-    let mut mr_to_download: Vec<(String, String, String, u64)> = Vec::new();
-    for (rel_path, url, expected_sha256, size) in modrinth_entries {
-        let local_path = base_dir.join(&rel_path);
-        let is_cached = if local_path.is_file() && !expected_sha256.is_empty() {
-            compute_hashes(&local_path)
-                .map(|(sha256, _, _)| sha256.eq_ignore_ascii_case(&expected_sha256))
-                .unwrap_or(false)
-        } else {
-            false
-        };
-        if is_cached {
-            skipped_cached += 1;
-        } else {
-            mr_to_download.push((rel_path, url, expected_sha256, size));
-        }
-    }
-
-    let gh_download_bytes: u64 = gh_to_download.iter().map(|(_, s)| *s).sum();
-    let mr_download_bytes: u64 = mr_to_download.iter().map(|(_, _, _, s)| *s).sum();
-    let total_download_bytes = gh_download_bytes.saturating_add(mr_download_bytes);
-
-    if let Some(free_bytes) = get_available_disk_space(&base_dir) {
-        if free_bytes < total_download_bytes {
-            return Err(format!(
-                "Недостаточно свободного места на диске! Нужно: {}, доступно: {}.",
-                format_bytes_ru(total_download_bytes),
-                format_bytes_ru(free_bytes)
-            ));
-        }
-        let _ = app.emit(
-            "gen-progress",
-            GenProgress {
-                percent: 8,
-                status: format!(
-                    "Подготовка загрузки ({} из {})...",
-                    format_bytes_ru(total_download_bytes),
-                    format_bytes_ru(total_pack_bytes)
-                ),
-                log: Some(format!(
-                    "💾 Вес сборки: {}, нужно скачать: {}, свободно на диске: {}",
-                    format_bytes_ru(total_pack_bytes),
-                    format_bytes_ru(total_download_bytes),
-                    format_bytes_ru(free_bytes)
-                )),
-            },
-        );
-    }
-
-    let mut total_downloaded_bytes: u64 = 0;
-    let mut smooth_speed_bps: u64 = 0;
-
-    // 1. Скачиваем файлы из GitHub-дерева
-    let total_gh = gh_to_download.len();
-    for (idx, (rel_path, known_size)) in gh_to_download.iter().enumerate() {
-        let local_path = base_dir.join(rel_path);
-        let pct = if total_download_bytes > 0 {
-            10 + (((total_downloaded_bytes as f64 / total_download_bytes as f64) * 80.0) as u32)
-        } else {
-            10 + ((idx as f32 / total_gh.max(1) as f32) * 35.0) as u32
-        };
-        let _ = app.emit(
-            "gen-progress",
-            GenProgress {
-                percent: pct.min(92),
-                status: format!("Скачивание из {} ({}/{}): {}", label, idx + 1, total_gh, rel_path),
-                log: Some(format!("⬇ {}: {} ({})", label, rel_path, format_bytes_ru(*known_size))),
-            },
-        );
-
-        let url = make_commit_raw_url(rel_path);
-        let bytes = download_raw_bytes_stream(
-            &app,
-            &gh_client,
-            &url,
-            rel_path,
-            *known_size,
-            total_downloaded_bytes,
-            total_download_bytes,
-            &mut smooth_speed_bps,
-        )
-        .await?;
-        total_downloaded_bytes = total_downloaded_bytes.saturating_add(bytes.len() as u64);
-
-        if let Some(parent) = local_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        fs::write(&local_path, &bytes)
-            .map_err(|e| format!("Не удалось записать {}: {}", local_path.display(), e))?;
-        downloaded_github += 1;
-    }
-
-    if pack_version.is_empty() {
-        pack_version = fs::read_to_string(base_dir.join(CONFIG_FILE))
-            .ok()
-            .and_then(|s| serde_json::from_str::<RepoConfig>(&s).ok())
-            .map(|c| c.pack_version)
-            .unwrap_or_default();
-    }
-
-    // 2. Докачиваем моды с Modrinth CDN
-    let total_mr = mr_to_download.len();
-    for (idx, (rel_path, url, expected_sha256, known_size)) in mr_to_download.iter().enumerate() {
-        let local_path = base_dir.join(rel_path);
-        let pct = if total_download_bytes > 0 {
-            10 + (((total_downloaded_bytes as f64 / total_download_bytes as f64) * 80.0) as u32)
-        } else {
-            45 + ((idx as f32 / total_mr.max(1) as f32) * 45.0) as u32
-        };
-        let _ = app.emit(
-            "gen-progress",
-            GenProgress {
-                percent: pct.min(92),
-                status: format!("Скачивание с Modrinth ({}/{}): {}", idx + 1, total_mr, rel_path),
-                log: Some(format!("⬇ Modrinth: {} ({})", rel_path, format_bytes_ru(*known_size))),
-            },
-        );
-
-        let bytes = download_raw_bytes_stream(
-            &app,
-            &cdn_client,
-            url,
-            rel_path,
-            *known_size,
-            total_downloaded_bytes,
-            total_download_bytes,
-            &mut smooth_speed_bps,
-        )
-        .await?;
-        total_downloaded_bytes = total_downloaded_bytes.saturating_add(bytes.len() as u64);
-
-        if !expected_sha256.is_empty() {
-            let mut hasher = Sha256::new();
-            hasher.update(&bytes);
-            let actual = hex::encode(hasher.finalize());
-            if !actual.eq_ignore_ascii_case(expected_sha256) {
-                return Err(format!(
-                    "Несовпадение SHA-256 для {}: ожидался {}, получен {}",
-                    rel_path, expected_sha256, actual
-                ));
-            }
-        }
-        if let Some(parent) = local_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        fs::write(&local_path, &bytes)
-            .map_err(|e| format!("Не удалось записать {}: {}", local_path.display(), e))?;
-        downloaded_modrinth += 1;
-    }
-
-    // 3. Удаляем локальные устаревшие файлы сборки, которых больше нет в удалённой версии
-    let mut removed_stale = 0usize;
-    for local_rel in collect_managed_local_files(&base_dir)? {
-        if !expected_paths.contains(&local_rel) {
-            let full = base_dir.join(&local_rel);
-            if full.is_file() && fs::remove_file(&full).is_ok() {
-                removed_stale += 1;
-            }
-        }
-    }
-
-    save_provider_sync_state(
-        &base_dir,
-        prov,
-        owner,
-        repo,
-        branch,
-        &head.commit_sha,
-        &pack_version,
-    )?;
-
-    let _ = app.emit(
-        "gen-progress",
-        GenProgress {
-            percent: 100,
-            status: format!("Сборка успешно синхронизирована с {}!", label),
-            log: Some(format!(
-                "✅ Готово! Коммит {}: скачано с {} {}, с Modrinth {}, из кэша {}, удалено устаревших {}",
-                &head.commit_sha[..7.min(head.commit_sha.len())],
-                label,
-                downloaded_github,
-                downloaded_modrinth,
-                skipped_cached,
-                removed_stale
-            )),
-        },
-    );
-
-    Ok(DownloadSummary {
-        dir: base_dir.to_string_lossy().to_string(),
-        commit_sha: head.commit_sha,
-        pack_version,
-        downloaded_github,
-        downloaded_modrinth,
-        skipped_cached,
-        removed_stale,
-    })
-}
-
-fn github_client(token: &str) -> Result<reqwest::Client, String> {
-    use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION};
-    let mut headers = HeaderMap::new();
-    let auth_val = HeaderValue::from_str(&format!("Bearer {}", token.trim()))
-        .map_err(|_| "Некорректные символы в GitHub токене.".to_string())?;
-    headers.insert(AUTHORIZATION, auth_val);
-    headers.insert(
-        ACCEPT,
-        HeaderValue::from_static("application/vnd.github+json"),
-    );
-    headers.insert(
-        "X-GitHub-Api-Version",
-        HeaderValue::from_static("2022-11-28"),
-    );
-
-    reqwest::Client::builder()
-        .user_agent(USER_AGENT)
-        .default_headers(headers)
-        .build()
-        .map_err(|e| e.to_string())
-}
-
-fn map_github_http_error(status: reqwest::StatusCode, body: &str, owner: &str, repo: &str) -> String {
-    match status.as_u16() {
-        401 => "Неверный или истёкший GitHub токен (401 Unauthorized).".into(),
-        403 => format!(
-            "Нет прав на запись в {}/{} (403 Forbidden). Проверьте, что у токена есть право Contents: Read and write и пользователь добавлен в Collaborators.",
-            owner, repo
-        ),
-        404 => format!(
-            "Репозиторий {}/{} или ветка не найдены, либо у токена нет к нему доступа (404).",
-            owner, repo
-        ),
-        _ => format!("Ошибка GitHub API ({}): {}", status, body),
-    }
-}
-
 #[cfg_attr(feature = "desktop", tauri::command)]
-async fn check_github_access(
+async fn check_gitlab_access(
     owner: String,
     repo: String,
     token: String,
-    provider: Option<String>,
-) -> Result<GithubAccessInfo, String> {
-    let prov = normalize_provider(provider.as_deref());
-    let label = provider_label(prov);
+) -> Result<RepoAccessInfo, String> {
     let trimmed_token = token.trim();
     if trimmed_token.is_empty() {
-        return Err(format!("Введите {} токен.", label));
+        return Err("Введите GitLab токен.".into());
     }
     let owner = owner.trim();
     let repo = repo.trim();
+    let client = gitlab_client(trimmed_token)?;
+    let pid = gitlab_project_id(owner, repo);
 
-    if prov == "gitlab" {
-        let client = gitlab_client(trimmed_token)?;
-        let pid = gitlab_project_id(owner, repo);
-        let repo_url = format!("https://gitlab.com/api/v4/projects/{}", pid);
-        let resp = client
-            .get(&repo_url)
-            .send()
-            .await
-            .map_err(|e| format!("Ошибка соединения с GitLab: {}", e))?;
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            return Err(map_gitlab_http_error(status, &body, owner, repo));
-        }
-
-        let repo_json: Value = resp.json().await.map_err(|e| e.to_string())?;
-        let proj_level = repo_json["permissions"]["project_access"]["access_level"]
-            .as_u64()
-            .unwrap_or(0);
-        let group_level = repo_json["permissions"]["group_access"]["access_level"]
-            .as_u64()
-            .unwrap_or(0);
-        let can_push = proj_level.max(group_level) >= 30;
-        let private_repo = repo_json["visibility"].as_str() == Some("private");
-
-        let login = match client.get("https://gitlab.com/api/v4/user").send().await {
-            Ok(u_resp) if u_resp.status().is_success() => u_resp
-                .json::<Value>()
-                .await
-                .ok()
-                .and_then(|v| v["username"].as_str().map(|s| s.to_string())),
-            _ => None,
-        };
-
-        let _ = save_token_for("gitlab", trimmed_token);
-
-        return Ok(GithubAccessInfo {
-            login,
-            can_push,
-            private_repo,
-        });
-    }
-
-    let client = github_client(trimmed_token)?;
-
-    let repo_url = format!("https://api.github.com/repos/{}/{}", owner, repo);
+    let repo_url = format!("https://gitlab.com/api/v4/projects/{}", pid);
     let resp = client
         .get(&repo_url)
         .send()
         .await
-        .map_err(|e| format!("Ошибка соединения с GitHub: {}", e))?;
+        .map_err(|e| format!("Ошибка соединения с GitLab: {}", e))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
-        return Err(map_github_http_error(status, &body, owner, repo));
+        return Err(map_gitlab_http_error(status, &body, owner, repo));
     }
 
     let repo_json: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let perms = &repo_json["permissions"];
-    let can_push = perms["push"].as_bool().unwrap_or(false)
-        || perms["admin"].as_bool().unwrap_or(false)
-        || perms["maintain"].as_bool().unwrap_or(false);
-    let private_repo = repo_json["private"].as_bool().unwrap_or(false);
+    let proj_level = repo_json["permissions"]["project_access"]["access_level"]
+        .as_u64()
+        .unwrap_or(0);
+    let group_level = repo_json["permissions"]["group_access"]["access_level"]
+        .as_u64()
+        .unwrap_or(0);
+    let can_push = proj_level.max(group_level) >= 30;
+    let private_repo = repo_json["visibility"].as_str() == Some("private");
 
-    let login = match client.get("https://api.github.com/user").send().await {
+    let login = match client.get("https://gitlab.com/api/v4/user").send().await {
         Ok(u_resp) if u_resp.status().is_success() => u_resp
             .json::<Value>()
             .await
             .ok()
-            .and_then(|v| v["login"].as_str().map(|s| s.to_string())),
+            .and_then(|v| v["username"].as_str().map(|s| s.to_string())),
         _ => None,
     };
 
-    let _ = save_token_for("github", trimmed_token);
+    let _ = save_token_for("gitlab", trimmed_token);
 
-    Ok(GithubAccessInfo {
+    Ok(RepoAccessInfo {
         login,
         can_push,
         private_repo,
     })
 }
 
-fn compute_git_blob_sha1(bytes: &[u8]) -> String {
-    let mut hasher = Sha1::new();
-    let header = format!("blob {}\0", bytes.len());
-    hasher.update(header.as_bytes());
-    hasher.update(bytes);
-    hex::encode(hasher.finalize())
-}
-
-fn is_managed_pack_path(path: &str) -> bool {
-    if path == "manifest.json" || path == "repo_config.json" || EXTRA_ROOT_FILES.contains(&path) {
-        return true;
-    }
-    if path.ends_with("/.gitkeep") || path == ".gitkeep" {
-        return false;
-    }
-    path.starts_with("mods/")
-        || path.starts_with("bundles/")
-        || EXTRA_DIRS
-            .iter()
-            .any(|dir| path.starts_with(&format!("{}/", dir)))
-}
-
-/// Файл манифеста лежит в самом репозитории сборки, если он не отдан CDN Modrinth.
-/// Здесь раньше проверялось `source == "github"`, но генератор записывает в `source`
-/// реальный провайдер ("gitlab"), поэтому список файлов для публикации оставался пустым
-/// и все уже загруженные моды удалялись из репозитория.
-fn is_repo_hosted_entry(entry: &Value) -> bool {
-    entry["path"].as_str().is_some() && entry["source"].as_str() != Some("modrinth")
-}
-
-async fn publish_to_gitlab_inner(
-    app: &UiHandle,
-    base_dir: &Path,
-    config: &RepoConfig,
-    manifest_val: &Value,
-    token: &str,
+async fn cmd_publish_to_gitlab(
+    app: UiHandle,
+    dir: String,
+    token: String,
     commit_message: Option<String>,
 ) -> Result<PublishSummary, String> {
+    let base_dir = PathBuf::from(dir.trim());
+    let config_path = base_dir.join(CONFIG_FILE);
+    let manifest_path = base_dir.join(MANIFEST_FILE);
+
+    if !config_path.exists() || !manifest_path.exists() {
+        return Err("Сначала сгенерируйте manifest.json и repo_config.json.".into());
+    }
+
+    let config: RepoConfig = serde_json::from_str(
+        &fs::read_to_string(&config_path).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("Ошибка чтения repo_config.json: {}", e))?;
+
+    let manifest_val: Value = serde_json::from_str(
+        &fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("Ошибка чтения manifest.json: {}", e))?;
+
+    let trimmed_token = token.trim();
+    if trimmed_token.is_empty() {
+        return Err("Укажите GitLab токен для загрузки обновления на сервер.".into());
+    }
+    save_token_for("gitlab", trimmed_token)?;
+
+    let app = &app;
+    let base_dir = &base_dir;
+    let config = &config;
+    let manifest_val = &manifest_val;
+    let token = trimmed_token;
     let owner = config.repo_owner.trim();
     let repo = config.repo_name.trim();
     let branch = config.branch.trim();
@@ -2810,7 +2188,7 @@ async fn publish_to_gitlab_inner(
             && local_sync.repo_name.eq_ignore_ascii_case(repo)
             && local_sync.branch == branch
         {
-            if let Some(tracked_gl) = local_sync.sha_for("gitlab") {
+            if let Some(tracked_gl) = local_sync.tracked_sha() {
                 if tracked_gl != head_sha.as_str() {
                     return Err(format!(
                         "На GitLab есть более новый коммит ({}), чем локально ({}). Сначала скачайте обновление!",
@@ -2902,9 +2280,8 @@ async fn publish_to_gitlab_inner(
     let repo_url = format!("https://gitlab.com/{}/{}", owner, repo);
     if uploaded_count == 0 && removed_count == 0 {
         if let Some(head_sha) = head_sha_opt {
-            let _ = save_provider_sync_state(
+            let _ = save_sync_state(
                 base_dir,
-                "gitlab",
                 owner,
                 repo,
                 branch,
@@ -2921,13 +2298,11 @@ async fn publish_to_gitlab_inner(
             );
             return Ok(PublishSummary {
                 commit_sha: head_sha,
-                second_commit_sha: None,
                 uploaded_count: 0,
                 reused_count,
                 removed_count: 0,
                 no_changes: true,
                 repo_url,
-                second_repo_url: None,
             });
         }
     }
@@ -3023,9 +2398,8 @@ async fn publish_to_gitlab_inner(
             .to_string();
     }
 
-    let _ = save_provider_sync_state(
+    let _ = save_sync_state(
         base_dir,
-        "gitlab",
         owner,
         repo,
         branch,
@@ -3050,553 +2424,46 @@ async fn publish_to_gitlab_inner(
 
     Ok(PublishSummary {
         commit_sha: new_commit_sha,
-        second_commit_sha: None,
         uploaded_count,
         reused_count,
         removed_count,
         no_changes: false,
         repo_url,
-        second_repo_url: None,
-    })
-}
-
-async fn cmd_publish_to_github(
-    app: UiHandle,
-    dir: String,
-    token: String,
-    gitlab_token: Option<String>,
-    commit_message: Option<String>,
-    provider: Option<String>,
-) -> Result<PublishSummary, String> {
-    let target = normalize_publish_target(provider.as_deref());
-    let base_dir = PathBuf::from(dir.trim());
-    let config_path = base_dir.join(CONFIG_FILE);
-    let manifest_path = base_dir.join(MANIFEST_FILE);
-
-    if !config_path.exists() || !manifest_path.exists() {
-        return Err("Сначала сгенерируйте manifest.json и repo_config.json.".into());
-    }
-
-    let config: RepoConfig = serde_json::from_str(
-        &fs::read_to_string(&config_path).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("Ошибка чтения repo_config.json: {}", e))?;
-
-    let manifest_val: Value = serde_json::from_str(
-        &fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("Ошибка чтения manifest.json: {}", e))?;
-
-    if target == "both" {
-        let gh_tok = token.trim();
-        let gl_tok = gitlab_token.as_deref().unwrap_or("").trim();
-        if gh_tok.is_empty() {
-            return Err("Укажите GitHub токен для одновременной публикации.".into());
-        }
-        if gl_tok.is_empty() {
-            return Err("Укажите GitLab токен для одновременной публикации.".into());
-        }
-        save_token_for("github", gh_tok)?;
-        save_token_for("gitlab", gl_tok)?;
-
-        let gh_res = publish_to_github_inner(
-            &app,
-            &base_dir,
-            &config,
-            &manifest_val,
-            gh_tok,
-            commit_message.clone(),
-        )
-        .await?;
-
-        let gl_res = publish_to_gitlab_inner(
-            &app,
-            &base_dir,
-            &config,
-            &manifest_val,
-            gl_tok,
-            commit_message,
-        )
-        .await?;
-
-        let _ = app.emit(
-            "gen-progress",
-            GenProgress {
-                percent: 100,
-                status: "Опубликовано на GitHub и GitLab!".into(),
-                log: Some(format!(
-                    "🎉 Синхронизировано с GitHub ({}) и GitLab ({})!",
-                    &gh_res.commit_sha[..7.min(gh_res.commit_sha.len())],
-                    &gl_res.commit_sha[..7.min(gl_res.commit_sha.len())]
-                )),
-            },
-        );
-
-        return Ok(PublishSummary {
-            commit_sha: gh_res.commit_sha,
-            second_commit_sha: Some(gl_res.commit_sha),
-            uploaded_count: gh_res.uploaded_count.max(gl_res.uploaded_count),
-            reused_count: gh_res.reused_count.min(gl_res.reused_count),
-            removed_count: gh_res.removed_count.max(gl_res.removed_count),
-            no_changes: gh_res.no_changes && gl_res.no_changes,
-            repo_url: gh_res.repo_url,
-            second_repo_url: Some(gl_res.repo_url),
-        });
-    }
-
-    let trimmed_token = token.trim();
-    if trimmed_token.is_empty() {
-        return Err(format!(
-            "Укажите {} токен для загрузки обновления на сервер.",
-            provider_label(target)
-        ));
-    }
-    save_token_for(target, trimmed_token)?;
-
-    if target == "gitlab" {
-        return publish_to_gitlab_inner(
-            &app,
-            &base_dir,
-            &config,
-            &manifest_val,
-            trimmed_token,
-            commit_message,
-        )
-        .await;
-    }
-
-    publish_to_github_inner(
-        &app,
-        &base_dir,
-        &config,
-        &manifest_val,
-        trimmed_token,
-        commit_message,
-    )
-    .await
-}
-
-async fn publish_to_github_inner(
-    app: &UiHandle,
-    base_dir: &Path,
-    config: &RepoConfig,
-    manifest_val: &Value,
-    trimmed_token: &str,
-    commit_message: Option<String>,
-) -> Result<PublishSummary, String> {
-    let owner = config.repo_owner.trim();
-    let repo = config.repo_name.trim();
-    let branch = config.branch.trim();
-    let client = github_client(trimmed_token)?;
-
-    // Собираем файлы, которые должны лежать на GitHub
-    let mut desired_rel_paths: Vec<String> = vec![
-        MANIFEST_FILE.to_string(),
-        CONFIG_FILE.to_string(),
-    ];
-    if let Some(files) = manifest_val["files"].as_array() {
-        for entry in files {
-            if is_repo_hosted_entry(entry) {
-                if let Some(rel) = entry["path"].as_str() {
-                    desired_rel_paths.push(rel.to_string());
-                }
-            }
-        }
-    }
-    let desired_set: HashSet<String> = desired_rel_paths.iter().cloned().collect();
-
-    let _ = app.emit(
-        "gen-progress",
-        GenProgress {
-            percent: 15,
-            status: format!("Подключение к GitHub ({}/{})...", owner, repo),
-            log: Some(format!("☁ Синхронизация с GitHub: {}/{} ({})", owner, repo, branch)),
-        },
-    );
-
-    // 1. Текущий HEAD ветки
-    let ref_url = format!(
-        "https://api.github.com/repos/{}/{}/git/ref/heads/{}",
-        owner,
-        repo,
-        urlencoding::encode(branch)
-    );
-    let ref_resp = client
-        .get(&ref_url)
-        .send()
-        .await
-        .map_err(|e| format!("Ошибка запроса ветки {}: {}", branch, e))?;
-    if !ref_resp.status().is_success() {
-        let status = ref_resp.status();
-        let body = ref_resp.text().await.unwrap_or_default();
-        return Err(map_github_http_error(status, &body, owner, repo));
-    }
-    let ref_json: Value = ref_resp.json().await.map_err(|e| e.to_string())?;
-    let head_sha = ref_json["object"]["sha"]
-        .as_str()
-        .ok_or_else(|| "Не удалось получить SHA последнего коммита ветки.".to_string())?
-        .to_string();
-
-    if let Some(local_sync) = read_sync_state(base_dir) {
-        if local_sync.repo_owner.eq_ignore_ascii_case(owner)
-            && local_sync.repo_name.eq_ignore_ascii_case(repo)
-            && local_sync.branch == branch
-        {
-            if let Some(tracked_gh) = local_sync.sha_for("github") {
-                if tracked_gh != head_sha.as_str() {
-                    return Err(format!(
-                        "На GitHub есть более новый коммит ({}), чем локально ({}). Сначала скачайте обновление!",
-                        &head_sha[..7.min(head_sha.len())],
-                        &tracked_gh[..7.min(tracked_gh.len())]
-                    ));
-                }
-            }
-        }
-    }
-
-    // 2. Дерево последнего коммита
-    let commit_url = format!(
-        "https://api.github.com/repos/{}/{}/git/commits/{}",
-        owner, repo, head_sha
-    );
-    let commit_json: Value = client
-        .get(&commit_url)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-    let base_tree_sha = commit_json["tree"]["sha"]
-        .as_str()
-        .ok_or_else(|| "Не удалось получить tree SHA.".to_string())?
-        .to_string();
-
-    let tree_url = format!(
-        "https://api.github.com/repos/{}/{}/git/trees/{}?recursive=1",
-        owner, repo, base_tree_sha
-    );
-    let tree_json: Value = client
-        .get(&tree_url)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let mut remote_blobs: HashMap<String, (String, String)> = HashMap::new(); // path -> (sha, mode)
-    let mut new_tree_entries: Vec<Value> = Vec::new();
-    let mut removed_count = 0usize;
-
-    if let Some(items) = tree_json["tree"].as_array() {
-        for item in items {
-            if item["type"].as_str() != Some("blob") {
-                continue;
-            }
-            let Some(path) = item["path"].as_str() else {
-                continue;
-            };
-            let Some(sha) = item["sha"].as_str() else {
-                continue;
-            };
-            let mode = item["mode"].as_str().unwrap_or("100644");
-
-            if is_managed_pack_path(path) {
-                if desired_set.contains(path) {
-                    remote_blobs.insert(path.to_string(), (sha.to_string(), mode.to_string()));
-                } else {
-                    removed_count += 1;
-                }
-            } else {
-                new_tree_entries.push(json!({
-                    "path": path,
-                    "mode": mode,
-                    "type": "blob",
-                    "sha": sha,
-                }));
-            }
-        }
-    }
-
-    // 3. Проверяем/загружаем локальные файлы
-    let total_desired = desired_rel_paths.len().max(1);
-    let mut uploaded_count = 0usize;
-    let mut reused_count = 0usize;
-
-    for (idx, rel_path) in desired_rel_paths.iter().enumerate() {
-        let local_path = base_dir.join(rel_path);
-        let bytes = fs::read(&local_path)
-            .map_err(|e| format!("Не найден файл для загрузки {}: {}", local_path.display(), e))?;
-
-        if bytes.len() > 95 * 1024 * 1024 {
-            return Err(format!(
-                "Файл {} превышает лимит GitHub API (~95 MB).",
-                rel_path
-            ));
-        }
-
-        let local_blob_sha = compute_git_blob_sha1(&bytes);
-        if let Some((remote_sha, remote_mode)) = remote_blobs.get(rel_path) {
-            if remote_sha == &local_blob_sha {
-                new_tree_entries.push(json!({
-                    "path": rel_path,
-                    "mode": remote_mode,
-                    "type": "blob",
-                    "sha": remote_sha,
-                }));
-                reused_count += 1;
-                continue;
-            }
-        }
-
-        let pct = 30 + ((idx as f32 / total_desired as f32) * 55.0) as u32;
-        let _ = app.emit(
-            "gen-progress",
-            GenProgress {
-                percent: pct,
-                status: format!("Загрузка на GitHub ({}/{}): {}", idx + 1, total_desired, rel_path),
-                log: Some(format!("⬆ Загрузка {}", rel_path)),
-            },
-        );
-
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let blob_url = format!("https://api.github.com/repos/{}/{}/git/blobs", owner, repo);
-        let blob_resp = client
-            .post(&blob_url)
-            .json(&json!({
-                "content": b64,
-                "encoding": "base64"
-            }))
-            .send()
-            .await
-            .map_err(|e| format!("Ошибка загрузки {}: {}", rel_path, e))?;
-
-        if !blob_resp.status().is_success() {
-            let status = blob_resp.status();
-            let body = blob_resp.text().await.unwrap_or_default();
-            return Err(map_github_http_error(status, &body, owner, repo));
-        }
-        let blob_json: Value = blob_resp.json().await.map_err(|e| e.to_string())?;
-        let new_sha = blob_json["sha"]
-            .as_str()
-            .ok_or_else(|| format!("GitHub не вернул blob SHA для {}", rel_path))?;
-
-        new_tree_entries.push(json!({
-            "path": rel_path,
-            "mode": "100644",
-            "type": "blob",
-            "sha": new_sha,
-        }));
-        uploaded_count += 1;
-    }
-
-    let repo_url = format!("https://github.com/{}/{}", owner, repo);
-    if uploaded_count == 0 && removed_count == 0 {
-        let _ = save_provider_sync_state(
-            base_dir,
-            "github",
-            owner,
-            repo,
-            branch,
-            &head_sha,
-            &config.pack_version,
-        );
-        let _ = app.emit(
-            "gen-progress",
-            GenProgress {
-                percent: 100,
-                status: "На GitHub уже актуальная версия!".into(),
-                log: Some("✓ Изменений для отправки на GitHub нет.".into()),
-            },
-        );
-        return Ok(PublishSummary {
-            commit_sha: head_sha,
-            second_commit_sha: None,
-            uploaded_count: 0,
-            reused_count,
-            removed_count: 0,
-            no_changes: true,
-            repo_url,
-            second_repo_url: None,
-        });
-    }
-
-    // 4. Создаём новое дерево, коммит и обновляем ветку
-    let _ = app.emit(
-        "gen-progress",
-        GenProgress {
-            percent: 90,
-            status: "Публикация коммита на GitHub...".into(),
-            log: Some(format!(
-                "Создание коммита (обновлено: {}, удалено устаревших: {})...",
-                uploaded_count, removed_count
-            )),
-        },
-    );
-
-    let create_tree_url = format!("https://api.github.com/repos/{}/{}/git/trees", owner, repo);
-    let create_tree_resp = client
-        .post(&create_tree_url)
-        .json(&json!({ "tree": new_tree_entries }))
-        .send()
-        .await
-        .map_err(|e| format!("Ошибка создания дерева Git: {}", e))?;
-    if !create_tree_resp.status().is_success() {
-        let status = create_tree_resp.status();
-        let body = create_tree_resp.text().await.unwrap_or_default();
-        return Err(map_github_http_error(status, &body, owner, repo));
-    }
-    let created_tree: Value = create_tree_resp.json().await.map_err(|e| e.to_string())?;
-    let new_tree_sha = created_tree["sha"]
-        .as_str()
-        .ok_or_else(|| "GitHub не вернул SHA нового дерева.".to_string())?;
-
-    let msg = commit_message
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            format!(
-                "Update modpack {} (MC {} {} {})",
-                config.pack_version, config.minecraft_version, config.loader_type, config.loader_version
-            )
-        });
-
-    let create_commit_url = format!("https://api.github.com/repos/{}/{}/git/commits", owner, repo);
-    let create_commit_resp = client
-        .post(&create_commit_url)
-        .json(&json!({
-            "message": msg,
-            "tree": new_tree_sha,
-            "parents": [head_sha]
-        }))
-        .send()
-        .await
-        .map_err(|e| format!("Ошибка создания коммита: {}", e))?;
-    if !create_commit_resp.status().is_success() {
-        let status = create_commit_resp.status();
-        let body = create_commit_resp.text().await.unwrap_or_default();
-        return Err(map_github_http_error(status, &body, owner, repo));
-    }
-    let created_commit: Value = create_commit_resp.json().await.map_err(|e| e.to_string())?;
-    let new_commit_sha = created_commit["sha"]
-        .as_str()
-        .ok_or_else(|| "GitHub не вернул SHA коммита.".to_string())?
-        .to_string();
-
-    let patch_ref_url = format!(
-        "https://api.github.com/repos/{}/{}/git/refs/heads/{}",
-        owner,
-        repo,
-        urlencoding::encode(branch)
-    );
-    let patch_resp = client
-        .patch(&patch_ref_url)
-        .json(&json!({
-            "sha": new_commit_sha,
-            "force": false
-        }))
-        .send()
-        .await
-        .map_err(|e| format!("Ошибка обновления ветки {}: {}", branch, e))?;
-    if !patch_resp.status().is_success() {
-        let status = patch_resp.status();
-        let body = patch_resp.text().await.unwrap_or_default();
-        return Err(map_github_http_error(status, &body, owner, repo));
-    }
-
-    let _ = save_provider_sync_state(
-        base_dir,
-        "github",
-        owner,
-        repo,
-        branch,
-        &new_commit_sha,
-        &config.pack_version,
-    );
-
-    let _ = app.emit(
-        "gen-progress",
-        GenProgress {
-            percent: 100,
-            status: "Обновление опубликовано на GitHub!".into(),
-            log: Some(format!(
-                "🚀 Опубликовано! Коммит {} (загружено: {}, без изменений: {}, удалено: {})",
-                &new_commit_sha[..7.min(new_commit_sha.len())],
-                uploaded_count,
-                reused_count,
-                removed_count
-            )),
-        },
-    );
-
-    Ok(PublishSummary {
-        commit_sha: new_commit_sha,
-        second_commit_sha: None,
-        uploaded_count,
-        reused_count,
-        removed_count,
-        no_changes: false,
-        repo_url,
-        second_repo_url: None,
     })
 }
 
 #[cfg(feature = "desktop")]
-mod tauri_commands {
-    use super::*;
-    use tauri::AppHandle;
+#[tauri::command]
+async fn generate_manifest(
+    app: tauri::AppHandle,
+    dir: String,
+    config: RepoConfig,
+) -> Result<GenerateSummary, String> {
+    cmd_generate_manifest(UiHandle::from_tauri(app), dir, config).await
+}
 
-    #[tauri::command]
-    pub async fn generate_manifest(
-        app: AppHandle,
-        dir: String,
-        config: RepoConfig,
-    ) -> Result<GenerateSummary, String> {
-        cmd_generate_manifest(UiHandle::from_tauri(app), dir, config).await
-    }
+#[cfg(feature = "desktop")]
+#[tauri::command]
+async fn download_modpack_command(
+    app: tauri::AppHandle,
+    dir: String,
+    owner: String,
+    repo: String,
+    branch: String,
+    token: String,
+) -> Result<DownloadSummary, String> {
+    download_modpack(UiHandle::from_tauri(app), dir, owner, repo, branch, token).await
+}
 
-    #[tauri::command]
-    pub async fn download_modpack_from_github(
-        app: AppHandle,
-        dir: String,
-        owner: String,
-        repo: String,
-        branch: String,
-        token: String,
-        provider: Option<String>,
-    ) -> Result<DownloadSummary, String> {
-        cmd_download_modpack_from_github(
-            UiHandle::from_tauri(app),
-            dir,
-            owner,
-            repo,
-            branch,
-            token,
-            provider,
-        )
-        .await
-    }
-
-    #[tauri::command]
-    pub async fn publish_to_github(
-        app: AppHandle,
-        dir: String,
-        token: String,
-        gitlab_token: Option<String>,
-        commit_message: Option<String>,
-        provider: Option<String>,
-    ) -> Result<PublishSummary, String> {
-        cmd_publish_to_github(
-            UiHandle::from_tauri(app),
-            dir,
-            token,
-            gitlab_token,
-            commit_message,
-            provider,
-        )
-        .await
-    }
+#[cfg(feature = "desktop")]
+#[tauri::command]
+async fn publish_to_gitlab_command(
+    app: tauri::AppHandle,
+    dir: String,
+    token: String,
+    commit_message: Option<String>,
+) -> Result<PublishSummary, String> {
+    cmd_publish_to_gitlab(UiHandle::from_tauri(app), dir, token, commit_message).await
 }
 
 fn dispatch_web_command(
@@ -3647,24 +2514,17 @@ fn dispatch_web_command(
                 let res = cmd_generate_manifest(ui, dir, config).await?;
                 serde_json::to_value(res).map_err(|e| e.to_string())
             }
-            "load_github_token" => Ok(Value::String(load_github_token())),
-            "save_github_token" => {
-                let token = args["token"].as_str().unwrap_or("").to_string();
-                save_github_token(token)?;
-                Ok(Value::Null)
-            }
             "load_gitlab_token" => Ok(Value::String(load_gitlab_token())),
             "save_gitlab_token" => {
                 let token = args["token"].as_str().unwrap_or("").to_string();
                 save_gitlab_token(token)?;
                 Ok(Value::Null)
             }
-            "check_github_access" => {
+            "check_gitlab_access" => {
                 let owner = args["owner"].as_str().unwrap_or("").to_string();
                 let repo = args["repo"].as_str().unwrap_or("").to_string();
                 let token = args["token"].as_str().unwrap_or("").to_string();
-                let provider = args["provider"].as_str().map(|s| s.to_string());
-                let res = check_github_access(owner, repo, token, provider).await?;
+                let res = check_gitlab_access(owner, repo, token).await?;
                 serde_json::to_value(res).map_err(|e| e.to_string())
             }
             "check_remote_sync" => {
@@ -3673,44 +2533,26 @@ fn dispatch_web_command(
                 let repo = args["repo"].as_str().unwrap_or("").to_string();
                 let branch = args["branch"].as_str().unwrap_or("").to_string();
                 let token = args["token"].as_str().unwrap_or("").to_string();
-                let provider = args["provider"].as_str().map(|s| s.to_string());
-                let res = check_remote_sync(dir, owner, repo, branch, token, provider).await?;
+                let res = check_remote_sync(dir, owner, repo, branch, token).await?;
                 serde_json::to_value(res).map_err(|e| e.to_string())
             }
-            "download_modpack_from_github" => {
+            "download_modpack" => {
                 let dir = args["dir"].as_str().unwrap_or("").to_string();
                 let owner = args["owner"].as_str().unwrap_or("").to_string();
                 let repo = args["repo"].as_str().unwrap_or("").to_string();
                 let branch = args["branch"].as_str().unwrap_or("").to_string();
                 let token = args["token"].as_str().unwrap_or("").to_string();
-                let provider = args["provider"].as_str().map(|s| s.to_string());
-                let res = cmd_download_modpack_from_github(
-                    ui, dir, owner, repo, branch, token, provider,
-                )
-                .await?;
+                let res = download_modpack(ui, dir, owner, repo, branch, token).await?;
                 serde_json::to_value(res).map_err(|e| e.to_string())
             }
-            "publish_to_github" => {
+            "publish_to_gitlab" => {
                 let dir = args["dir"].as_str().unwrap_or("").to_string();
                 let token = args["token"].as_str().unwrap_or("").to_string();
-                let gitlab_token = args["gitlabToken"]
-                    .as_str()
-                    .or_else(|| args["gitlab_token"].as_str())
-                    .map(|s| s.to_string());
                 let commit_message = args["commitMessage"]
                     .as_str()
                     .or_else(|| args["commit_message"].as_str())
                     .map(|s| s.to_string());
-                let provider = args["provider"].as_str().map(|s| s.to_string());
-                let res = cmd_publish_to_github(
-                    ui,
-                    dir,
-                    token,
-                    gitlab_token,
-                    commit_message,
-                    provider,
-                )
-                .await?;
+                let res = cmd_publish_to_gitlab(ui, dir, token, commit_message).await?;
                 serde_json::to_value(res).map_err(|e| e.to_string())
             }
             _ => Err(format!("Неизвестная команда: {}", cmd)),
@@ -3736,15 +2578,13 @@ fn main() {
                 open_folder,
                 inspect_modpack_dir,
                 fetch_loader_versions,
-                tauri_commands::generate_manifest,
-                load_github_token,
-                save_github_token,
+                generate_manifest,
                 load_gitlab_token,
                 save_gitlab_token,
-                check_github_access,
+                check_gitlab_access,
                 check_remote_sync,
-                tauri_commands::download_modpack_from_github,
-                tauri_commands::publish_to_github
+                download_modpack_command,
+                publish_to_gitlab_command
             ])
             .run(tauri::generate_context!())
             .expect("Ошибка запуска Eternum Modpack Manager");

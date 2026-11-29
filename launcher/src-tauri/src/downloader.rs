@@ -561,18 +561,9 @@ pub async fn download_file_tracked(
     Ok(file_downloaded)
 }
 
+/// Все файлы сборки раздаются с GitLab, поэтому URL используется как есть.
 pub fn resolve_mirror_urls(url: &str, _mirror_source: &str) -> (String, Option<String>) {
-    let trimmed = url.trim();
-    if let Some(rest) = trimmed.strip_prefix("https://raw.githubusercontent.com/") {
-        let mut parts = rest.splitn(4, '/');
-        if let (Some(owner), Some(repo), Some(branch), Some(path)) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        {
-            let gitlab_url = format!("https://gitlab.com/{}/{}/-/raw/{}/{}", owner, repo, branch, path);
-            return (gitlab_url, None);
-        }
-    }
-    (trimmed.to_string(), None)
+    (url.trim().to_string(), None)
 }
 
 async fn download_with_mirror(

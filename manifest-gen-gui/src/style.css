@@ -584,7 +584,7 @@ select:focus {
   padding-top: 8px;
 }
 
-.github-box {
+.gitlab-box {
   margin-top: 12px;
   padding: 12px;
   border-radius: 10px;
@@ -592,7 +592,7 @@ select:focus {
   border: 1px solid rgba(138, 92, 246, 0.22);
 }
 
-.github-header {
+.gitlab-header {
   display: flex;
   align-items: center;
   justify-content: space-between;

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ManifestFile {
     pub path: String,
-    pub source: String, // "modrinth" | "github"
+    pub source: String, // "gitlab"
     pub url: String,
     pub sha256: String,
     pub size: u64,

@@ -48,18 +48,13 @@ const repoOwnerInput = document.getElementById("repo-owner");
 const repoNameInput = document.getElementById("repo-name");
 const repoBranchInput = document.getElementById("repo-branch");
 
-const providerBtns = Array.from(document.querySelectorAll(".provider-btn"));
-const githubTokenRow = document.getElementById("github-token-row");
 const gitlabTokenRow = document.getElementById("gitlab-token-row");
-const githubTokenInput = document.getElementById("github-token");
 const gitlabTokenInput = document.getElementById("gitlab-token");
-const btnToggleGhToken = document.getElementById("btn-toggle-gh-token");
 const btnToggleGlToken = document.getElementById("btn-toggle-gl-token");
-const btnCheckGithub = document.getElementById("btn-check-github");
 const btnCheckGitlab = document.getElementById("btn-check-gitlab");
 const btnToggleGuide = document.getElementById("btn-toggle-guide");
-const githubGuide = document.getElementById("github-guide");
-const githubStatusEl = document.getElementById("github-status");
+const gitlabGuide = document.getElementById("gitlab-guide");
+const gitlabStatusEl = document.getElementById("gitlab-status");
 
 const btnGeneratePublish = document.getElementById("btn-generate-publish");
 const btnGenerate = document.getElementById("btn-generate");
@@ -71,7 +66,7 @@ const progressDetails = document.getElementById("progress-details");
 const progressBytes = document.getElementById("progress-bytes");
 const progressSpeed = document.getElementById("progress-speed");
 
-const statGithub = document.getElementById("stat-github");
+const statGitlab = document.getElementById("stat-gitlab");
 const statExtra = document.getElementById("stat-extra");
 const statBundles = document.getElementById("stat-bundles");
 const logBox = document.getElementById("log-box");
@@ -86,10 +81,6 @@ let syncCheckSeq = 0;
 let currentProvider = "gitlab";
 const tokensByProvider = { gitlab: "" };
 
-function providerLabel() {
-  return "GitLab";
-}
-
 function getEffectiveToken() {
   return (gitlabTokenInput ? gitlabTokenInput.value : tokensByProvider.gitlab || "").trim();
 }
@@ -99,13 +90,13 @@ function setProvider(_provider, { sync = false } = {}) {
   localStorage.setItem("eternum_manager_target", "gitlab");
   const label = "GitLab";
 
-  if (githubStatusEl) {
+  if (gitlabStatusEl) {
     if (tokensByProvider.gitlab) {
-      githubStatusEl.textContent = `✓ Сохранённый ${label} токен загружен (можно нажать «Проверить»).`;
-      githubStatusEl.className = "hint-text ok";
+      gitlabStatusEl.textContent = `✓ Сохранённый ${label} токен загружен (можно нажать «Проверить»).`;
+      gitlabStatusEl.className = "hint-text ok";
     } else {
-      githubStatusEl.textContent = `Для публикации на ${label} укажите токен (сохраняется локально).`;
-      githubStatusEl.className = "hint-text";
+      gitlabStatusEl.textContent = `Для публикации на ${label} укажите токен (сохраняется локально).`;
+      gitlabStatusEl.className = "hint-text";
     }
   }
   if (btnGeneratePublish) {
@@ -201,9 +192,8 @@ async function checkRemoteSync() {
   const owner = repoOwnerInput.value.trim() || "meed0ff";
   const repo = repoNameInput.value.trim() || "eternum-modpack";
   const branch = repoBranchInput.value.trim() || "main";
-  const provider = "gitlab";
   const label = "GitLab";
-  const token = getEffectiveToken("gitlab");
+  const token = getEffectiveToken();
 
   if (badgeSync) {
     badgeSync.textContent = `${label}: проверка...`;
@@ -216,8 +206,7 @@ async function checkRemoteSync() {
       owner,
       repo,
       branch,
-      token,
-      provider
+      token
     });
     if (seq !== syncCheckSeq) return;
 
@@ -291,9 +280,8 @@ async function downloadFromGithub() {
   const owner = repoOwnerInput.value.trim() || "meed0ff";
   const repo = repoNameInput.value.trim() || "eternum-modpack";
   const branch = repoBranchInput.value.trim() || "main";
-  const provider = "gitlab";
   const label = "GitLab";
-  const token = getEffectiveToken("gitlab");
+  const token = getEffectiveToken();
 
   btnDownloadRepo.disabled = true;
   btnPullUpdate.disabled = true;
@@ -306,16 +294,15 @@ async function downloadFromGithub() {
   logBox.innerHTML = "";
 
   try {
-    const res = await window.__TAURI__.core.invoke("download_modpack_from_github", {
+    const res = await window.__TAURI__.core.invoke("download_modpack", {
       dir,
       owner,
       repo,
       branch,
-      token,
-      provider
+      token
     });
     showToast(
-      `Сборка скачана (${res.commit_sha.slice(0, 7)})! ${label}: ${res.downloaded_github}, Modrinth: ${res.downloaded_modrinth}, кэш: ${res.skipped_cached}`,
+      `Сборка скачана (${res.commit_sha.slice(0, 7)})! ${label}: ${res.downloaded_repo}, кэш: ${res.skipped_cached}`,
       "success"
     );
     await loadFolderOverview(dir);
@@ -616,12 +603,6 @@ document.addEventListener("click", (e) => {
   }
 });
 
-if (btnToggleGhToken && githubTokenInput) {
-  btnToggleGhToken.addEventListener("click", () => {
-    githubTokenInput.type = githubTokenInput.type === "password" ? "text" : "password";
-  });
-}
-
 if (btnToggleGlToken && gitlabTokenInput) {
   btnToggleGlToken.addEventListener("click", () => {
     gitlabTokenInput.type = gitlabTokenInput.type === "password" ? "text" : "password";
@@ -629,20 +610,8 @@ if (btnToggleGlToken && gitlabTokenInput) {
 }
 
 btnToggleGuide.addEventListener("click", () => {
-  githubGuide.classList.toggle("hidden");
+  gitlabGuide.classList.toggle("hidden");
 });
-
-for (const btn of providerBtns) {
-  btn.addEventListener("click", () => {
-    setProvider(btn.dataset.provider, { sync: true });
-  });
-}
-
-if (githubTokenInput) {
-  githubTokenInput.addEventListener("input", () => {
-    tokensByProvider.github = githubTokenInput.value;
-  });
-}
 
 if (gitlabTokenInput) {
   gitlabTokenInput.addEventListener("input", () => {
@@ -650,37 +619,36 @@ if (gitlabTokenInput) {
   });
 }
 
-async function verifyProviderToken(prov, btnEl) {
+async function verifyProviderToken(btnEl) {
   if (!hasTauri) return;
   const owner = repoOwnerInput.value.trim() || "meed0ff";
   const repo = repoNameInput.value.trim() || "eternum-modpack";
-  const label = providerLabel(prov);
-  const token = getEffectiveToken(prov);
-  tokensByProvider[prov] = token;
+  const label = "GitLab";
+  const token = getEffectiveToken();
+  tokensByProvider.gitlab = token;
 
   btnEl.disabled = true;
   btnEl.textContent = "...";
   try {
-    const info = await window.__TAURI__.core.invoke("check_github_access", {
+    const info = await window.__TAURI__.core.invoke("check_gitlab_access", {
       owner,
       repo,
-      token,
-      provider: prov
+      token
     });
     const who = info.login ? `@${info.login}` : "токен";
     if (info.can_push) {
-      githubStatusEl.textContent = `✓ Доступ на запись ${label} подтверждён (${who} → ${owner}/${repo}).`;
-      githubStatusEl.className = "hint-text ok";
+      gitlabStatusEl.textContent = `✓ Доступ на запись ${label} подтверждён (${who} → ${owner}/${repo}).`;
+      gitlabStatusEl.className = "hint-text ok";
       showToast(`Доступ на запись в ${label} подтверждён!`, "success");
     } else {
-      githubStatusEl.textContent = `⚠ ${who} видит ${owner}/${repo} на ${label}, но прав на запись нет.`;
-      githubStatusEl.className = "hint-text warn";
+      gitlabStatusEl.textContent = `⚠ ${who} видит ${owner}/${repo} на ${label}, но прав на запись нет.`;
+      gitlabStatusEl.className = "hint-text warn";
       showToast(`У этого токена ${label} нет прав на запись в репозиторий.`, "error");
     }
     await checkRemoteSync();
   } catch (err) {
-    githubStatusEl.textContent = `❌ ${label}: ${err}`;
-    githubStatusEl.className = "hint-text";
+    gitlabStatusEl.textContent = `❌ ${label}: ${err}`;
+    gitlabStatusEl.className = "hint-text";
     showToast(`${label}: ${err}`, "error");
   } finally {
     btnEl.disabled = false;
@@ -688,23 +656,19 @@ async function verifyProviderToken(prov, btnEl) {
   }
 }
 
-if (btnCheckGithub) {
-  btnCheckGithub.addEventListener("click", () => verifyProviderToken("github", btnCheckGithub));
-}
 if (btnCheckGitlab) {
-  btnCheckGitlab.addEventListener("click", () => verifyProviderToken("gitlab", btnCheckGitlab));
+  btnCheckGitlab.addEventListener("click", () => verifyProviderToken(btnCheckGitlab));
 }
 
 async function runGenerateAndOptionallyPublish(andPublish) {
   if (!hasTauri) return;
-  const provider = "gitlab";
   const label = "GitLab";
   if (isManagementLocked) {
     showToast(`Сначала скачайте обновление сборки!`, "error");
     return;
   }
 
-  const glToken = getEffectiveToken("gitlab");
+  const glToken = getEffectiveToken();
   tokensByProvider.gitlab = glToken;
 
   if (andPublish && !glToken) {
@@ -738,17 +702,15 @@ async function runGenerateAndOptionallyPublish(andPublish) {
 
   try {
     const res = await window.__TAURI__.core.invoke("generate_manifest", { dir, config });
-    if (statGithub) statGithub.textContent = res.github_count;
+    if (statGitlab) statGitlab.textContent = res.gitlab_count;
     if (statExtra) statExtra.textContent = res.extra_count;
     if (statBundles) statBundles.textContent = res.bundle_count;
 
     if (andPublish) {
-      const pub = await window.__TAURI__.core.invoke("publish_to_github", {
+      const pub = await window.__TAURI__.core.invoke("publish_to_gitlab", {
         dir,
         token: glToken,
-        gitlabToken: glToken,
-        commitMessage: null,
-        provider: "gitlab"
+        commitMessage: null
       });
       if (pub.no_changes) {
         showToast(`manifest.json обновлён — на ${label} уже актуальная версия!`, "success");

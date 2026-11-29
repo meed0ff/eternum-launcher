@@ -528,14 +528,9 @@ if (btnCheckManifest) {
   });
 }
 
-function convertManifestMirrorUrl(url) {
-  const trimmed = (url || "").trim();
-  if (!trimmed) return trimmed;
-  const ghMatch = trimmed.match(/^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/);
-  if (ghMatch) {
-    return `https://gitlab.com/${ghMatch[1]}/${ghMatch[2]}/-/raw/${ghMatch[3]}/${ghMatch[4]}`;
-  }
-  return trimmed;
+function normalizeManifestUrl(url) {
+  // Всё хостится на GitLab: GitHub-ссылки больше не используются.
+  return (url || "").trim();
 }
 
 function applyBlur(px, persist = true) {
@@ -723,7 +718,7 @@ btnSaveSettings.addEventListener("click", () => {
     currentJavaSource = settingJavaSource.value || "auto";
     localStorage.setItem("eternum_java_source", currentJavaSource);
   }
-  settingManifestUrl.value = convertManifestMirrorUrl(settingManifestUrl.value);
+  settingManifestUrl.value = normalizeManifestUrl(settingManifestUrl.value);
   localStorage.setItem("astral_mirror", "gitlab");
   localStorage.setItem("astral_manifest_url", settingManifestUrl.value);
   localStorage.setItem("astral_java_path", settingJavaPath.value.trim() || "auto");
@@ -855,7 +850,7 @@ btnPlay.addEventListener("click", async () => {
     javaPath: settingJavaPath.value.trim() || "auto",
     strictJavaCheck: settingStrictJava ? settingStrictJava.checked : true,
     javaSource: currentJavaSource,
-    manifestUrl: convertManifestMirrorUrl(settingManifestUrl.value.trim()),
+    manifestUrl: normalizeManifestUrl(settingManifestUrl.value.trim()),
     mirrorSource: "gitlab"
   };
 
@@ -1009,9 +1004,9 @@ function initLauncher() {
     currentMirror = "gitlab";
     const savedManifestUrl = localStorage.getItem("astral_manifest_url");
     if (savedManifestUrl && !savedManifestUrl.includes("YourGithubUsername")) {
-      settingManifestUrl.value = convertManifestMirrorUrl(savedManifestUrl);
+      settingManifestUrl.value = normalizeManifestUrl(savedManifestUrl);
     } else {
-      settingManifestUrl.value = convertManifestMirrorUrl(settingManifestUrl.value);
+      settingManifestUrl.value = normalizeManifestUrl(settingManifestUrl.value);
     }
 
     const savedBlurPx = localStorage.getItem("eternum_blur_px");
