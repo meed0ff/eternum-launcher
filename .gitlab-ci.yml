@@ -83,16 +83,64 @@ build-windows:
   tags:
     - saas-windows-medium-amd64
   allow_failure: true
+  variables:
+    CARGO_TERM_COLOR: "always"
+  before_script:
+    - $ErrorActionPreference = "Stop"
+    - |
+      # GitLab SaaS Windows image ships without Rust: install the MSVC toolchain
+      if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+        $rustupInit = Join-Path $env:TEMP "rustup-init.exe"
+        Invoke-WebRequest -Uri "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe" -OutFile $rustupInit -UseBasicParsing
+        & $rustupInit -y --profile minimal --default-toolchain stable --no-modify-path
+        if ($LASTEXITCODE -ne 0) { throw "rustup-init failed with exit code $LASTEXITCODE" }
+        Remove-Item $rustupInit -Force -ErrorAction SilentlyContinue
+      }
+      $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+      cargo -V
+      rustc -Vv
+    - |
+      # Import the MSVC environment (link.exe, LIB, INCLUDE) from Visual Studio Build Tools
+      $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+      if (-not (Test-Path $vsWhere)) { $vsWhere = (Get-Command vswhere -ErrorAction SilentlyContinue).Source }
+      if (-not $vsWhere) { throw "vswhere.exe not found - cannot locate Visual Studio" }
+      $vsPath = & $vsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+      if (-not $vsPath) { throw "Visual Studio C++ Build Tools are not installed on this runner" }
+      $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+      if (-not (Test-Path $vcvars)) { throw "vcvars64.bat not found at $vcvars" }
+      cmd /c "`"$vcvars`" && set" | ForEach-Object {
+        if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path ("env:" + $matches[1]) -Value $matches[2] }
+      }
+      if (-not (Get-Command link.exe -ErrorAction SilentlyContinue)) { throw "link.exe is still not in PATH after importing vcvars64" }
+      Write-Host "MSVC environment ready: $vcvars"
   script:
-    - cd "$CI_PROJECT_DIR\launcher"
-    - npm ci
-    - npx tauri build --no-bundle
-    - cd "$CI_PROJECT_DIR\manifest-gen-gui"
-    - npm ci
-    - npx tauri build --no-bundle
-    - New-Item -ItemType Directory -Path "$CI_PROJECT_DIR\release-win" -Force | Out-Null
-    - Copy-Item "$CI_PROJECT_DIR\launcher\src-tauri\target\release\eternum-launcher.exe" "$CI_PROJECT_DIR\release-win\EternumLauncher-win64.exe" -Force
-    - Copy-Item "$CI_PROJECT_DIR\manifest-gen-gui\src-tauri\target\release\eternum-manifest-studio.exe" "$CI_PROJECT_DIR\release-win\EternumModpackManager-win64.exe" -Force
+    - |
+      Push-Location "$CI_PROJECT_DIR\launcher"
+      try {
+        npm ci
+        if ($LASTEXITCODE -ne 0) { throw "npm ci failed for launcher (exit $LASTEXITCODE)" }
+        npx tauri build --no-bundle
+        if ($LASTEXITCODE -ne 0) { throw "tauri build failed for launcher (exit $LASTEXITCODE)" }
+      } finally { Pop-Location }
+    - |
+      Push-Location "$CI_PROJECT_DIR\manifest-gen-gui"
+      try {
+        npm ci
+        if ($LASTEXITCODE -ne 0) { throw "npm ci failed for manifest-gen-gui (exit $LASTEXITCODE)" }
+        npx tauri build --no-bundle
+        if ($LASTEXITCODE -ne 0) { throw "tauri build failed for manifest-gen-gui (exit $LASTEXITCODE)" }
+      } finally { Pop-Location }
+    - |
+      New-Item -ItemType Directory -Path "$CI_PROJECT_DIR\release-win" -Force | Out-Null
+      $pairs = @(
+        @{ Src = "$CI_PROJECT_DIR\launcher\src-tauri\target\release\eternum-launcher.exe";        Dst = "$CI_PROJECT_DIR\release-win\EternumLauncher-win64.exe" },
+        @{ Src = "$CI_PROJECT_DIR\manifest-gen-gui\src-tauri\target\release\eternum-manifest-studio.exe"; Dst = "$CI_PROJECT_DIR\release-win\EternumModpackManager-win64.exe" }
+      )
+      foreach ($p in $pairs) {
+        if (-not (Test-Path $p.Src)) { throw "Missing build output: $($p.Src)" }
+        Copy-Item $p.Src $p.Dst -Force
+      }
+      Get-ChildItem "$CI_PROJECT_DIR\release-win" | Select-Object Name, Length | Format-Table | Out-String | Write-Host
   artifacts:
     name: "windows-portable-$CI_COMMIT_SHORT_SHA"
     paths:
