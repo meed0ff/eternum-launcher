@@ -2725,6 +2725,14 @@ fn is_managed_pack_path(path: &str) -> bool {
             .any(|dir| path.starts_with(&format!("{}/", dir)))
 }
 
+/// Файл манифеста лежит в самом репозитории сборки, если он не отдан CDN Modrinth.
+/// Здесь раньше проверялось `source == "github"`, но генератор записывает в `source`
+/// реальный провайдер ("gitlab"), поэтому список файлов для публикации оставался пустым
+/// и все уже загруженные моды удалялись из репозитория.
+fn is_repo_hosted_entry(entry: &Value) -> bool {
+    entry["path"].as_str().is_some() && entry["source"].as_str() != Some("modrinth")
+}
+
 async fn publish_to_gitlab_inner(
     app: &UiHandle,
     base_dir: &Path,
@@ -2745,7 +2753,7 @@ async fn publish_to_gitlab_inner(
     ];
     if let Some(files) = manifest_val["files"].as_array() {
         for entry in files {
-            if entry["source"].as_str() == Some("github") {
+            if is_repo_hosted_entry(entry) {
                 if let Some(rel) = entry["path"].as_str() {
                     desired_rel_paths.push(rel.to_string());
                 }
@@ -3188,7 +3196,7 @@ async fn publish_to_github_inner(
     ];
     if let Some(files) = manifest_val["files"].as_array() {
         for entry in files {
-            if entry["source"].as_str() == Some("github") {
+            if is_repo_hosted_entry(entry) {
                 if let Some(rel) = entry["path"].as_str() {
                     desired_rel_paths.push(rel.to_string());
                 }
