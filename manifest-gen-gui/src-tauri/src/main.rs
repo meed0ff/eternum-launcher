@@ -1766,7 +1766,7 @@ async fn download_raw_bytes_stream(
     Ok(buf)
 }
 
-async fn download_modpack(
+async fn cmd_download_modpack(
     app: UiHandle,
     dir: String,
     owner: String,
@@ -2444,7 +2444,7 @@ async fn generate_manifest(
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-async fn download_modpack_command(
+async fn download_modpack(
     app: tauri::AppHandle,
     dir: String,
     owner: String,
@@ -2452,12 +2452,12 @@ async fn download_modpack_command(
     branch: String,
     token: String,
 ) -> Result<DownloadSummary, String> {
-    download_modpack(UiHandle::from_tauri(app), dir, owner, repo, branch, token).await
+    cmd_download_modpack(UiHandle::from_tauri(app), dir, owner, repo, branch, token).await
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-async fn publish_to_gitlab_command(
+async fn publish_to_gitlab(
     app: tauri::AppHandle,
     dir: String,
     token: String,
@@ -2542,7 +2542,7 @@ fn dispatch_web_command(
                 let repo = args["repo"].as_str().unwrap_or("").to_string();
                 let branch = args["branch"].as_str().unwrap_or("").to_string();
                 let token = args["token"].as_str().unwrap_or("").to_string();
-                let res = download_modpack(ui, dir, owner, repo, branch, token).await?;
+                let res = cmd_download_modpack(ui, dir, owner, repo, branch, token).await?;
                 serde_json::to_value(res).map_err(|e| e.to_string())
             }
             "publish_to_gitlab" => {
@@ -2583,8 +2583,8 @@ fn main() {
                 save_gitlab_token,
                 check_gitlab_access,
                 check_remote_sync,
-                download_modpack_command,
-                publish_to_gitlab_command
+                download_modpack,
+                publish_to_gitlab
             ])
             .run(tauri::generate_context!())
             .expect("Ошибка запуска Eternum Modpack Manager");
