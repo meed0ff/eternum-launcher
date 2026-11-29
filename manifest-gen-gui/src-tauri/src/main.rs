@@ -162,22 +162,15 @@ pub struct PublishSummary {
 }
 
 fn default_provider() -> String {
-    "github".into()
+    "gitlab".into()
 }
 
-fn normalize_provider(provider: Option<&str>) -> &'static str {
-    match provider.map(|s| s.trim()) {
-        Some(p) if p.eq_ignore_ascii_case("gitlab") => "gitlab",
-        _ => "github",
-    }
+fn normalize_provider(_provider: Option<&str>) -> &'static str {
+    "gitlab"
 }
 
-fn normalize_publish_target(provider: Option<&str>) -> &'static str {
-    match provider.map(|s| s.trim()) {
-        Some(p) if p.eq_ignore_ascii_case("both") => "both",
-        Some(p) if p.eq_ignore_ascii_case("gitlab") => "gitlab",
-        _ => "github",
-    }
+fn normalize_publish_target(_provider: Option<&str>) -> &'static str {
+    "gitlab"
 }
 
 fn provider_label(provider: &str) -> &'static str {
@@ -339,14 +332,14 @@ fn collect_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Str
     Ok(())
 }
 
-fn make_github_raw_url(config: &RepoConfig, rel_path: &str) -> String {
+fn make_gitlab_raw_url(config: &RepoConfig, rel_path: &str) -> String {
     let encoded: String = rel_path
         .split('/')
         .map(|seg| urlencoding::encode(seg).into_owned())
         .collect::<Vec<_>>()
         .join("/");
     format!(
-        "https://raw.githubusercontent.com/{}/{}/{}/{}",
+        "https://gitlab.com/{}/{}/-/raw/{}/{}",
         config.repo_owner.trim(),
         config.repo_name.trim(),
         config.branch.trim(),
@@ -982,8 +975,8 @@ async fn cmd_generate_manifest(
         "gen-progress",
         GenProgress {
             percent: 55,
-            status: "Подготовка модов для загрузки в Git-репозиторий...".into(),
-            log: Some("Режим прямой загрузки: автопоиск Modrinth отключён, все моды загружаются в Git.".into()),
+            status: "Подготовка модов для загрузки в GitLab...".into(),
+            log: Some("Режим прямой загрузки: все моды и файлы загружаются в GitLab.".into()),
         },
     );
 
@@ -997,13 +990,13 @@ async fn cmd_generate_manifest(
             GenProgress {
                 percent: 65,
                 status: "Обработка модов...".into(),
-                log: Some(format!("• [Git Repo] {}", item.filename)),
+                log: Some(format!("• [GitLab] {}", item.filename)),
             },
         );
-        let url = make_github_raw_url(&config, &item.rel_path);
+        let url = make_gitlab_raw_url(&config, &item.rel_path);
         files_list.push(ManifestFile {
             path: item.rel_path,
-            source: "github".into(),
+            source: "gitlab".into(),
             url,
             sha256: item.sha256,
             size: item.size,
@@ -1035,9 +1028,9 @@ async fn cmd_generate_manifest(
                 .replace('\\', "/");
             let (sha256, _, size) = compute_hashes(&file_path)?;
             files_list.push(ManifestFile {
-                url: make_github_raw_url(&config, &rel),
+                url: make_gitlab_raw_url(&config, &rel),
                 path: rel,
-                source: "github".into(),
+                source: "gitlab".into(),
                 sha256,
                 size,
                 extract_to: None,
@@ -1051,9 +1044,9 @@ async fn cmd_generate_manifest(
         if file_path.is_file() {
             let (sha256, _, size) = compute_hashes(&file_path)?;
             files_list.push(ManifestFile {
-                url: make_github_raw_url(&config, root_file),
+                url: make_gitlab_raw_url(&config, root_file),
                 path: (*root_file).to_string(),
-                source: "github".into(),
+                source: "gitlab".into(),
                 sha256,
                 size,
                 extract_to: None,
@@ -1115,9 +1108,9 @@ async fn cmd_generate_manifest(
         );
 
         files_list.push(ManifestFile {
-            url: make_github_raw_url(&config, &rel_path),
+            url: make_gitlab_raw_url(&config, &rel_path),
             path: rel_path,
-            source: "github".into(),
+            source: "gitlab".into(),
             sha256,
             size,
             extract_to: Some(extract_to),

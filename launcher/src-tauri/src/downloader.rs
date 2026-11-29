@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 fn safe_join_rel(base: &Path, rel: &str) -> Result<PathBuf, String> {
@@ -313,6 +314,7 @@ pub async fn download_file(
     expected_sha256: &str,
 ) -> Result<(), String> {
     let mut speed = 0u64;
+    let no_cancel = AtomicBool::new(false);
     download_file_with_progress(
         client,
         url,
@@ -324,6 +326,7 @@ pub async fn download_file(
         0,
         0,
         &mut speed,
+        &no_cancel,
     )
     .await
     .map(|_| ())
@@ -340,7 +343,11 @@ pub async fn download_file_with_progress(
     total_downloaded_so_far: u64,
     total_bytes: u64,
     smooth_speed_bps: &mut u64,
+    cancel: &AtomicBool,
 ) -> Result<u64, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Загрузка отменена пользователем.".into());
+    }
     if let Some(parent) = target_path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -384,6 +391,11 @@ pub async fn download_file_with_progress(
     }
 
     while let Some(chunk_res) = stream.next().await {
+        if cancel.load(Ordering::Relaxed) {
+            drop(out_file);
+            let _ = fs::remove_file(&tmp_path);
+            return Err("Загрузка отменена пользователем.".into());
+        }
         let chunk = chunk_res.map_err(|e| e.to_string())?;
         let len = chunk.len() as u64;
         tokio::io::AsyncWriteExt::write_all(&mut out_file, &chunk)
@@ -474,7 +486,11 @@ pub async fn download_file_tracked(
     target_path: &Path,
     expected_sha256: &str,
     known_size: u64,
+    cancel: &AtomicBool,
 ) -> Result<u64, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Загрузка отменена пользователем.".into());
+    }
     if let Some(parent) = target_path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -508,6 +524,11 @@ pub async fn download_file_tracked(
 
     let mut file_downloaded: u64 = 0;
     while let Some(chunk_res) = stream.next().await {
+        if cancel.load(Ordering::Relaxed) {
+            drop(out_file);
+            let _ = fs::remove_file(&tmp_path);
+            return Err("Загрузка отменена пользователем.".into());
+        }
         let chunk = chunk_res.map_err(|e| e.to_string())?;
         let len = chunk.len() as u64;
         tokio::io::AsyncWriteExt::write_all(&mut out_file, &chunk)
@@ -540,33 +561,17 @@ pub async fn download_file_tracked(
     Ok(file_downloaded)
 }
 
-pub fn resolve_mirror_urls(url: &str, mirror_source: &str) -> (String, Option<String>) {
+pub fn resolve_mirror_urls(url: &str, _mirror_source: &str) -> (String, Option<String>) {
     let trimmed = url.trim();
-    let use_gitlab = mirror_source.eq_ignore_ascii_case("gitlab");
-
     if let Some(rest) = trimmed.strip_prefix("https://raw.githubusercontent.com/") {
         let mut parts = rest.splitn(4, '/');
         if let (Some(owner), Some(repo), Some(branch), Some(path)) =
             (parts.next(), parts.next(), parts.next(), parts.next())
         {
             let gitlab_url = format!("https://gitlab.com/{}/{}/-/raw/{}/{}", owner, repo, branch, path);
-            return if use_gitlab {
-                (gitlab_url, Some(trimmed.to_string()))
-            } else {
-                (trimmed.to_string(), Some(gitlab_url))
-            };
-        }
-    } else if let Some(rest) = trimmed.strip_prefix("https://gitlab.com/") {
-        if let Some((repo_path, raw_rest)) = rest.split_once("/-/raw/") {
-            let github_url = format!("https://raw.githubusercontent.com/{}/{}", repo_path, raw_rest);
-            return if use_gitlab {
-                (trimmed.to_string(), Some(github_url))
-            } else {
-                (github_url, Some(trimmed.to_string()))
-            };
+            return (gitlab_url, None);
         }
     }
-
     (trimmed.to_string(), None)
 }
 
@@ -582,6 +587,7 @@ async fn download_with_mirror(
     total_downloaded_so_far: u64,
     total_bytes: u64,
     smooth_speed_bps: &mut u64,
+    cancel: &AtomicBool,
 ) -> Result<u64, String> {
     match download_file_with_progress(
         client,
@@ -594,22 +600,16 @@ async fn download_with_mirror(
         total_downloaded_so_far,
         total_bytes,
         smooth_speed_bps,
+        cancel,
     )
     .await
     {
         Ok(bytes) => Ok(bytes),
         Err(primary_err) => {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(primary_err);
+            }
             if let Some(fb) = fallback_url {
-                if let Some(handle) = app {
-                    let _ = handle.emit(
-                        "download-progress",
-                        ProgressPayload {
-                            percent: 35,
-                            status: "Переключение на резервное зеркало...".into(),
-                            log: Some(format!("⚠ Основное зеркало недоступно ({}), пробуем резерв...", primary_err)),
-                        },
-                    );
-                }
                 download_file_with_progress(
                     client,
                     fb,
@@ -621,6 +621,7 @@ async fn download_with_mirror(
                     total_downloaded_so_far,
                     total_bytes,
                     smooth_speed_bps,
+                    cancel,
                 )
                 .await
             } else {
@@ -637,6 +638,7 @@ pub async fn sync_files(
     game_dir: &Path,
     files: &[ManifestFile],
     mirror_source: &str,
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
     let (total_pack_bytes, needed_bytes) = estimate_sync_sizes(game_dir, files);
     if let Some(free_bytes) = get_available_disk_space(game_dir) {
@@ -672,23 +674,16 @@ pub async fn sync_files(
     let mut smooth_speed_bps: u64 = 0;
 
     for (idx, file_entry) in files.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Загрузка отменена пользователем.".into());
+        }
         let percent = if needed_bytes > 0 {
             30 + (((total_downloaded as f64 / needed_bytes as f64) * 45.0) as u32).min(45)
         } else {
             30 + ((idx as f32 / total.max(1) as f32) * 45.0) as u32
         };
-        let (primary_url, fallback_url) = if file_entry.source == "modrinth" {
-            (file_entry.url.clone(), None)
-        } else {
-            resolve_mirror_urls(&file_entry.url, mirror_source)
-        };
-        let src_label = if file_entry.source == "modrinth" {
-            "Modrinth CDN"
-        } else if primary_url.starts_with("https://gitlab.com/") {
-            "GitLab"
-        } else {
-            "GitHub"
-        };
+        let (primary_url, fallback_url) = resolve_mirror_urls(&file_entry.url, mirror_source);
+        let src_label = "GitLab";
 
         if let Some(extract_rel) = &file_entry.extract_to {
             let dest_dir = safe_join_rel(game_dir, extract_rel)?;
@@ -722,6 +717,7 @@ pub async fn sync_files(
                     total_downloaded,
                     needed_bytes,
                     &mut smooth_speed_bps,
+                    cancel,
                 )
                 .await?;
                 total_downloaded = total_downloaded.saturating_add(dl);
@@ -775,6 +771,7 @@ pub async fn sync_files(
                 total_downloaded,
                 needed_bytes,
                 &mut smooth_speed_bps,
+                cancel,
             )
             .await?;
             total_downloaded = total_downloaded.saturating_add(dl);

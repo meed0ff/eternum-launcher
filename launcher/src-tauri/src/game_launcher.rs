@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -15,9 +15,19 @@ use tokio::sync::oneshot;
 
 static NEXT_GAME_ID: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct RunningGameState {
     inner: Arc<Mutex<Option<RunningGameHandle>>>,
+    cancel_flag: Arc<AtomicBool>,
+}
+
+impl Default for RunningGameState {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(None)),
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+        }
+    }
 }
 
 struct RunningGameHandle {
@@ -26,6 +36,18 @@ struct RunningGameHandle {
 }
 
 impl RunningGameState {
+    pub fn reset_cancel(&self) {
+        self.cancel_flag.store(false, Ordering::Relaxed);
+    }
+
+    pub fn request_cancel(&self) {
+        self.cancel_flag.store(true, Ordering::Relaxed);
+    }
+
+    pub fn cancel_flag(&self) -> &Arc<AtomicBool> {
+        &self.cancel_flag
+    }
+
     pub fn is_running(&self) -> bool {
         self.inner.lock().map(|guard| guard.is_some()).unwrap_or(false)
     }
@@ -141,6 +163,7 @@ async fn ensure_vanilla_installed(
     client: &reqwest::Client,
     game_dir: &Path,
     mc_version: &str,
+    cancel: &AtomicBool,
 ) -> Result<Value, String> {
     let version_dir = game_dir.join("versions").join(mc_version);
     let version_json_path = version_dir.join(format!("{}.json", mc_version));
@@ -191,7 +214,7 @@ async fn ensure_vanilla_installed(
                     log: Some(format!("Скачивание {}.jar с серверов Mojang...", mc_version)),
                 },
             );
-            download_file_tracked(app, &tracker, client, client_url, &client_jar, "", client_size).await?;
+            download_file_tracked(app, &tracker, client, client_url, &client_jar, "", client_size, cancel).await?;
         }
     }
 
@@ -233,7 +256,7 @@ async fn ensure_vanilla_installed(
         let results: Vec<Result<u64, String>> = stream::iter(lib_downloads)
             .map(|(url, target, size)| {
                 let tracker = tracker.clone();
-                async move { download_file_tracked(app, &tracker, client, &url, &target, "", size).await }
+                async move { download_file_tracked(app, &tracker, client, &url, &target, "", size, cancel).await }
             })
             .buffer_unordered(12)
             .collect()
@@ -294,7 +317,7 @@ async fn ensure_vanilla_installed(
             let results: Vec<Result<u64, String>> = stream::iter(asset_downloads)
                 .map(|(url, target, size)| {
                     let tracker = tracker.clone();
-                    async move { download_file_tracked(app, &tracker, client, &url, &target, "", size).await }
+                    async move { download_file_tracked(app, &tracker, client, &url, &target, "", size, cancel).await }
                 })
                 .buffer_unordered(24)
                 .collect()
@@ -808,8 +831,14 @@ async fn download_java_archive_with_island(
     url: &str,
     target_path: &Path,
     required_major: u32,
+    source_label: &str,
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
     use std::time::{Duration, Instant};
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Загрузка Java отменена пользователем.".into());
+    }
 
     if let Some(parent) = target_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -821,9 +850,9 @@ async fn download_java_archive_with_island(
         .header("User-Agent", "Eternum-Launcher/1.0")
         .send()
         .await
-        .map_err(|e| format!("Ошибка запроса к Adoptium: {}", e))?;
+        .map_err(|e| format!("Ошибка запроса к {}: {}", source_label, e))?;
     if !resp.status().is_success() {
-        return Err(format!("Adoptium вернул HTTP {}", resp.status()));
+        return Err(format!("{} вернул HTTP {}", source_label, resp.status()));
     }
 
     let total = resp.content_length().unwrap_or(0);
@@ -839,6 +868,11 @@ async fn download_java_archive_with_island(
     let mut smooth_speed_bps: u64 = 0;
 
     while let Some(chunk_res) = stream.next().await {
+        if cancel.load(Ordering::Relaxed) {
+            drop(out_file);
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err("Загрузка Java отменена пользователем.".into());
+        }
         let chunk = chunk_res.map_err(|e| format!("Ошибка чтения потока Java: {}", e))?;
         let len = chunk.len() as u64;
         tokio::io::AsyncWriteExt::write_all(&mut out_file, &chunk)
@@ -905,12 +939,96 @@ async fn download_java_archive_with_island(
     Ok(())
 }
 
+async fn resolve_java_url_from_source(
+    client: &reqwest::Client,
+    required_major: u32,
+    source: &str,
+) -> Result<(String, &'static str), String> {
+    let os = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "mac"
+    } else {
+        "linux"
+    };
+    let arch = if cfg!(target_arch = "aarch64") {
+        "aarch64"
+    } else {
+        "x64"
+    };
+    let ext = if cfg!(windows) { "zip" } else { "tar.gz" };
+
+    match source.trim().to_lowercase().as_str() {
+        "azul" => {
+            let azul_os = if os == "mac" { "macos" } else { os };
+            let azul_arch = if arch == "aarch64" { "arm" } else { "x86" };
+            let api_url = format!(
+                "https://api.azul.com/metadata/v1/zulu/packages/?java_version={}&os={}&arch={}&hw_bitness=64&archive_type={}&java_package_type=jre&latest=true&release_status=ga",
+                required_major, azul_os, azul_arch, ext
+            );
+            let resp = client
+                .get(&api_url)
+                .header("User-Agent", "Eternum-Launcher/1.0")
+                .send()
+                .await
+                .map_err(|e| format!("Ошибка запроса к Azul Zulu: {}", e))?;
+            if !resp.status().is_success() {
+                return Err(format!("Azul Zulu API вернул HTTP {}", resp.status()));
+            }
+            let arr: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let url = arr
+                .as_array()
+                .and_then(|list| list.first())
+                .and_then(|item| item["download_url"].as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("Azul Zulu не вернул ссылку для Java {}", required_major))?
+                .to_string();
+            Ok((url, "Azul Zulu"))
+        }
+        "liberica" => {
+            let lib_os = if os == "mac" { "macos" } else { os };
+            let lib_arch = if arch == "aarch64" { "arm" } else { "x86" };
+            let api_url = format!(
+                "https://api.bellsoft.com/v1/liberica/releases?version-feature={}&os={}&arch={}&package-type={}&bundle-type=jre&bitness=64&latest=true",
+                required_major, lib_os, lib_arch, ext
+            );
+            let resp = client
+                .get(&api_url)
+                .header("User-Agent", "Eternum-Launcher/1.0")
+                .send()
+                .await
+                .map_err(|e| format!("Ошибка запроса к BellSoft Liberica: {}", e))?;
+            if !resp.status().is_success() {
+                return Err(format!("BellSoft Liberica API вернул HTTP {}", resp.status()));
+            }
+            let arr: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let url = arr
+                .as_array()
+                .and_then(|list| list.first())
+                .and_then(|item| item["downloadUrl"].as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("BellSoft Liberica не вернул ссылку для Java {}", required_major))?
+                .to_string();
+            Ok((url, "BellSoft Liberica"))
+        }
+        _ => {
+            let url = format!(
+                "https://api.adoptium.net/v3/binary/latest/{}/ga/{}/{}/jdk/hotspot/normal/eclipse",
+                required_major, os, arch
+            );
+            Ok((url, "Adoptium"))
+        }
+    }
+}
+
 pub async fn install_temurin_java(
     app: &UiHandle,
     client: &reqwest::Client,
     game_dir: &Path,
     required_major: u32,
     emit_launch_progress: bool,
+    java_source: &str,
+    cancel: &AtomicBool,
 ) -> Result<String, String> {
     let java_exe = if cfg!(windows) { "java.exe" } else { "java" };
     let runtime_dir = game_dir.join("runtime");
@@ -938,67 +1056,96 @@ pub async fn install_temurin_java(
         }
     }
 
-    let os = if cfg!(target_os = "windows") {
-        "windows"
-    } else if cfg!(target_os = "macos") {
-        "mac"
-    } else {
-        "linux"
-    };
-    let arch = if cfg!(target_arch = "aarch64") {
-        "aarch64"
-    } else {
-        "x64"
-    };
-
-    let download_url = format!(
-        "https://api.adoptium.net/v3/binary/latest/{}/ga/{}/{}/jdk/hotspot/normal/eclipse",
-        required_major, os, arch
-    );
-
     std::fs::create_dir_all(&target_java_dir).map_err(|e| e.to_string())?;
 
     let ext = if cfg!(windows) { "zip" } else { "tar.gz" };
-    let archive_path = runtime_dir.join(format!("temurin-{}.{}", required_major, ext));
+    let archive_path = runtime_dir.join(format!("java-runtime-{}.{}", required_major, ext));
 
-    if emit_launch_progress {
+    let sources: Vec<&str> = match java_source.trim().to_lowercase().as_str() {
+        "adoptium" => vec!["adoptium"],
+        "azul" => vec!["azul"],
+        "liberica" => vec!["liberica"],
+        _ => vec!["adoptium", "azul", "liberica"],
+    };
+
+    let mut last_err = String::from("Не удалось скачать Java.");
+    let mut downloaded_ok = false;
+
+    for src in sources {
+        if cancel.load(Ordering::Relaxed) {
+            last_err = "Загрузка Java отменена пользователем.".into();
+            break;
+        }
+        let (download_url, source_label) = match resolve_java_url_from_source(client, required_major, src).await {
+            Ok(res) => res,
+            Err(err) => {
+                last_err = err;
+                continue;
+            }
+        };
+
+        if emit_launch_progress {
+            let _ = app.emit(
+                "download-progress",
+                ProgressPayload {
+                    percent: 85,
+                    status: format!("Скачивание Java {} ({})...", required_major, source_label),
+                    log: Some(format!("Скачивание Java {} с {}: {}", required_major, source_label, download_url)),
+                },
+            );
+        }
+
         let _ = app.emit(
-            "download-progress",
-            ProgressPayload {
-                percent: 85,
-                status: format!("Скачивание Eclipse Temurin {}...", required_major),
-                log: Some(format!("Скачивание Java {} с Adoptium: {}", required_major, download_url)),
+            "java-progress",
+            JavaProgressPayload {
+                stage: "downloading".into(),
+                major: required_major,
+                percent: 2,
+                status: format!("Подключение к {} (Java {})...", source_label, required_major),
+                downloaded: 0,
+                total: 0,
+                speed_bps: 0,
             },
         );
+
+        match download_java_archive_with_island(
+            app,
+            client,
+            &download_url,
+            &archive_path,
+            required_major,
+            source_label,
+            cancel,
+        )
+        .await
+        {
+            Ok(()) => {
+                downloaded_ok = true;
+                break;
+            }
+            Err(err) => {
+                last_err = err;
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+        }
     }
 
-    let _ = app.emit(
-        "java-progress",
-        JavaProgressPayload {
-            stage: "downloading".into(),
-            major: required_major,
-            percent: 2,
-            status: format!("Подключение к Adoptium (Java {})...", required_major),
-            downloaded: 0,
-            total: 0,
-            speed_bps: 0,
-        },
-    );
-
-    if let Err(err) = download_java_archive_with_island(app, client, &download_url, &archive_path, required_major).await {
+    if !downloaded_ok {
         let _ = app.emit(
             "java-progress",
             JavaProgressPayload {
                 stage: "error".into(),
                 major: required_major,
                 percent: 0,
-                status: format!("Ошибка скачивания Java {}: {}", required_major, err),
+                status: format!("Ошибка скачивания Java {}: {}", required_major, last_err),
                 downloaded: 0,
                 total: 0,
                 speed_bps: 0,
             },
         );
-        return Err(err);
+        return Err(last_err);
     }
 
     if emit_launch_progress {
@@ -1141,6 +1288,8 @@ pub async fn resolve_or_install_java(
     strict_java_check: bool,
     mc_version: &str,
     loader_type: &str,
+    java_source: &str,
+    cancel: &AtomicBool,
 ) -> Result<String, String> {
     let trimmed = configured_java.trim();
     if !trimmed.is_empty() && trimmed != "java" && trimmed != "auto" {
@@ -1209,7 +1358,7 @@ pub async fn resolve_or_install_java(
         return Ok(exact.path);
     }
 
-    install_temurin_java(app, client, game_dir, required_major, true).await
+    install_temurin_java(app, client, game_dir, required_major, true, java_source, cancel).await
 }
 
 fn loader_profile_name(loader_type: &str, mc_version: &str, loader_version: &str) -> String {
@@ -1229,6 +1378,7 @@ async fn ensure_fabric_installed(
     fabric_version: &str,
     installer_url: Option<&str>,
     resolved_java: String,
+    cancel: &AtomicBool,
 ) -> Result<String, String> {
     let profile_name = loader_profile_name("fabric", mc_version, fabric_version);
     let version_dir = game_dir.join("versions").join(&profile_name);
@@ -1298,15 +1448,21 @@ async fn ensure_fabric_installed(
                 let tracker = tracker.clone();
                 async move {
                     let primary_url = format!("{}{}", base_url, rel_path);
-                    if let Ok(n) = download_file_tracked(app, &tracker, client, &primary_url, &target, "", 0).await {
+                    if let Ok(n) = download_file_tracked(app, &tracker, client, &primary_url, &target, "", 0, cancel).await {
                         return Ok(n);
+                    }
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err("Загрузка отменена пользователем.".into());
                     }
                     let mc_fallback = format!("https://libraries.minecraft.net/{}", rel_path);
-                    if let Ok(n) = download_file_tracked(app, &tracker, client, &mc_fallback, &target, "", 0).await {
+                    if let Ok(n) = download_file_tracked(app, &tracker, client, &mc_fallback, &target, "", 0, cancel).await {
                         return Ok(n);
                     }
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err("Загрузка отменена пользователем.".into());
+                    }
                     let maven_fallback = format!("https://repo1.maven.org/maven2/{}", rel_path);
-                    download_file_tracked(app, &tracker, client, &maven_fallback, &target, "", 0).await
+                    download_file_tracked(app, &tracker, client, &maven_fallback, &target, "", 0, cancel).await
                 }
             })
             .buffer_unordered(12)
@@ -1327,10 +1483,12 @@ pub async fn ensure_loader_installed(
     game_dir: &Path,
     java_path: &str,
     strict_java_check: bool,
+    java_source: &str,
     manifest: &Manifest,
+    cancel: &AtomicBool,
 ) -> Result<String, String> {
     // 1. Убеждаемся, что ванильный клиент, библиотеки и ассеты готовы
-    let mc_json = ensure_vanilla_installed(app, client, game_dir, &manifest.minecraft.version).await?;
+    let mc_json = ensure_vanilla_installed(app, client, game_dir, &manifest.minecraft.version, cancel).await?;
     let required_java = mc_json["javaVersion"]["majorVersion"]
         .as_u64()
         .unwrap_or(21) as u32;
@@ -1345,6 +1503,8 @@ pub async fn ensure_loader_installed(
         strict_java_check,
         &manifest.minecraft.version,
         &manifest.loader.loader_type,
+        java_source,
+        cancel,
     )
     .await?;
 
@@ -1358,6 +1518,7 @@ pub async fn ensure_loader_installed(
             &manifest.loader.version,
             manifest.loader.installer_url.as_deref(),
             resolved_java,
+            cancel,
         )
         .await;
     }
@@ -1400,7 +1561,7 @@ pub async fn ensure_loader_installed(
 
     let installer_path = game_dir.join("neoforge-installer.jar");
     let nf_tracker = DownloadTracker::new(0);
-    download_file_tracked(app, &nf_tracker, client, &installer_url, &installer_path, "", 0).await?;
+    download_file_tracked(app, &nf_tracker, client, &installer_url, &installer_path, "", 0, cancel).await?;
 
     let _ = app.emit(
         "download-progress",

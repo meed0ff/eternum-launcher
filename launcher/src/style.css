@@ -9,9 +9,11 @@
   --accent-cyan-glow: rgba(6, 182, 212, 0.4);
   --text-main: #f3f4f6;
   --text-muted: #9ca3af;
-  --card-bg: rgba(30, 27, 58, 0.6);
+  --card-bg: rgba(30, 27, 58, 0.72);
   --success: #10b981;
   --danger: #ef4444;
+  --glass-backdrop: none;
+  --anim-blur: 0px;
 }
 
 * {
@@ -70,9 +72,9 @@ body {
   justify-content: space-between;
   gap: 14px;
   padding: 0 18px;
-  background: rgba(12, 11, 22, 0.9);
+  background: rgba(12, 11, 22, 0.92);
   border-bottom: 1px solid var(--panel-border);
-  backdrop-filter: blur(10px);
+  backdrop-filter: var(--glass-backdrop);
   position: relative;
   z-index: 40;
 }
@@ -176,7 +178,7 @@ body {
   border: 1px solid var(--panel-border);
   border-radius: 12px;
   padding: 14px 20px;
-  backdrop-filter: blur(8px);
+  backdrop-filter: var(--glass-backdrop);
 }
 
 .server-info {
@@ -309,25 +311,24 @@ body {
   visibility: visible;
   pointer-events: auto;
   animation: none;
-  transition: opacity 0.34s cubic-bezier(0.22, 1, 0.36, 1),
-              transform 0.38s cubic-bezier(0.22, 1, 0.36, 1),
-              filter 0.34s cubic-bezier(0.22, 1, 0.36, 1),
-              visibility 0.38s;
-  will-change: opacity, transform, filter;
+  transition: opacity 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+              transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+              visibility 0.26s;
+  will-change: opacity, transform;
 }
 
 #content-elyby.tab-inactive {
   opacity: 0;
-  transform: translateX(-16px) scale(0.985);
-  filter: blur(8px);
+  transform: translateX(-14px) scale(0.99);
+  filter: blur(var(--anim-blur));
   visibility: hidden;
   pointer-events: none;
 }
 
 #content-offline.tab-inactive {
   opacity: 0;
-  transform: translateX(16px) scale(0.985);
-  filter: blur(8px);
+  transform: translateX(14px) scale(0.99);
+  filter: blur(var(--anim-blur));
   visibility: hidden;
   pointer-events: none;
 }
@@ -346,16 +347,15 @@ body {
   visibility: visible;
   pointer-events: auto;
   animation: none;
-  transition: opacity 0.32s cubic-bezier(0.22, 1, 0.36, 1),
-              transform 0.36s cubic-bezier(0.22, 1, 0.36, 1),
-              filter 0.32s cubic-bezier(0.22, 1, 0.36, 1),
-              visibility 0.36s;
+  transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+              transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+              visibility 0.24s;
 }
 
 .elyby-stage > .auth-card.auth-inactive {
   opacity: 0;
-  transform: scale(0.975);
-  filter: blur(8px);
+  transform: scale(0.985);
+  filter: blur(var(--anim-blur));
   visibility: hidden;
   pointer-events: none;
 }
@@ -370,7 +370,7 @@ body {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  backdrop-filter: blur(8px);
+  backdrop-filter: var(--glass-backdrop);
 }
 
 .auth-desc {
@@ -683,20 +683,18 @@ body {
   box-shadow: 0 0 35px rgba(239, 68, 68, 0.65);
 }
 
-/* Workspace & Bidirectional Blur View Transitions */
+/* Workspace & Optimized View Transitions */
 .app-workspace {
   flex: 1;
   position: relative;
   overflow: hidden;
-  filter: blur(0px);
   transform: scale(1);
-  transition: filter 0.55s cubic-bezier(0.22, 1, 0.36, 1),
-              transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 body.splash-active .app-workspace {
-  filter: blur(12px);
-  transform: scale(0.985);
+  filter: blur(var(--anim-blur));
+  transform: scale(0.99);
 }
 
 .view-panel {
@@ -704,28 +702,26 @@ body.splash-active .app-workspace {
   inset: 0;
   opacity: 1;
   transform: translateY(0) scale(1);
-  filter: blur(0px);
   visibility: visible;
   pointer-events: auto;
-  transition: opacity 0.42s cubic-bezier(0.22, 1, 0.36, 1),
-              transform 0.44s cubic-bezier(0.22, 1, 0.36, 1),
-              filter 0.42s cubic-bezier(0.22, 1, 0.36, 1),
-              visibility 0.44s;
-  will-change: opacity, transform, filter;
+  transition: opacity 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+              transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+              visibility 0.26s;
+  will-change: opacity, transform;
 }
 
 #main-view.view-inactive {
   opacity: 0;
-  transform: scale(0.975);
-  filter: blur(12px);
+  transform: scale(0.985);
+  filter: blur(var(--anim-blur));
   visibility: hidden;
   pointer-events: none;
 }
 
 #settings-view.view-inactive {
   opacity: 0;
-  transform: translateY(14px) scale(0.985);
-  filter: blur(12px);
+  transform: translateY(10px) scale(0.99);
+  filter: blur(var(--anim-blur));
   visibility: hidden;
   pointer-events: none;
 }
@@ -741,34 +737,29 @@ body.splash-active .app-workspace {
 
 .tab-content,
 .auth-card {
-  animation: fadeSoft 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: fadeSoft 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes fadeSoft {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.99);
-    filter: blur(6px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
-    filter: blur(0px);
+    transform: translateY(0);
   }
 }
 
 .settings-card {
-  transition: border-color 0.24s ease,
-              transform 0.42s cubic-bezier(0.22, 1, 0.36, 1),
-              opacity 0.4s cubic-bezier(0.22, 1, 0.36, 1),
-              filter 0.4s cubic-bezier(0.22, 1, 0.36, 1),
-              box-shadow 0.24s ease;
+  transition: border-color 0.2s ease,
+              transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+              opacity 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 #settings-view.view-inactive .settings-card {
   opacity: 0;
-  transform: translateY(14px) scale(0.985);
-  filter: blur(8px);
+  transform: translateY(10px);
 }
 
 #settings-view:not(.view-inactive) .settings-card:nth-child(1) { transition-delay: 0.04s; }
@@ -946,10 +937,10 @@ body.splash-active .app-workspace {
   justify-content: space-between;
   gap: 16px;
   padding: 14px 18px;
-  background: rgba(18, 17, 36, 0.85);
+  background: rgba(18, 17, 36, 0.92);
   border: 1px solid var(--panel-border);
   border-radius: 14px;
-  backdrop-filter: blur(10px);
+  backdrop-filter: var(--glass-backdrop);
   position: sticky;
   top: 0;
   z-index: 20;
@@ -988,11 +979,11 @@ body.splash-active .app-workspace {
 }
 
 .settings-card {
-  background: rgba(24, 22, 48, 0.78);
+  background: rgba(24, 22, 48, 0.86);
   border: 1px solid var(--panel-border);
   border-radius: 14px;
   padding: 18px 20px;
-  backdrop-filter: blur(10px);
+  backdrop-filter: var(--glass-backdrop);
   transition: border-color 0.2s ease, transform 0.2s ease;
 }
 
@@ -1078,14 +1069,13 @@ body.splash-active .app-workspace {
   max-height: calc(100vh - 70px);
   background: rgba(9, 8, 18, 0.97);
   border-top: 1px solid var(--panel-border);
-  backdrop-filter: blur(14px);
+  backdrop-filter: var(--glass-backdrop);
   opacity: 0;
   transform: translateY(105%);
-  filter: blur(8px);
   pointer-events: none;
-  transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1),
-              opacity 0.28s ease,
-              filter 0.32s ease;
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+              opacity 0.22s ease;
+  will-change: transform, opacity;
   display: flex;
   flex-direction: column;
   z-index: 250;
@@ -1474,19 +1464,17 @@ body.splash-active .app-workspace {
   border-radius: 10px;
   font-size: 0.85rem;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(10px);
+  backdrop-filter: var(--glass-backdrop);
   max-width: 350px;
   pointer-events: auto;
-  animation: toastIn 0.36s cubic-bezier(0.22, 1, 0.36, 1);
-  transition: opacity 0.3s cubic-bezier(0.22, 1, 0.36, 1),
-              transform 0.32s cubic-bezier(0.22, 1, 0.36, 1),
-              filter 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: toastIn 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+              transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .toast.toast-leaving {
   opacity: 0;
-  transform: translateY(14px) scale(0.94);
-  filter: blur(8px);
+  transform: translateY(12px) scale(0.96);
 }
 
 .toast.error {
@@ -1500,14 +1488,102 @@ body.splash-active .app-workspace {
 @keyframes toastIn {
   from {
     opacity: 0;
-    transform: translateY(16px) translateX(12px) scale(0.94);
-    filter: blur(8px);
+    transform: translateY(12px) scale(0.96);
   }
   to {
     opacity: 1;
-    transform: translateY(0) translateX(0) scale(1);
-    filter: blur(0px);
+    transform: translateY(0) scale(1);
   }
+}
+
+.play-actions-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 460px;
+}
+
+.btn-cancel-launch {
+  height: 56px;
+  padding: 0 18px;
+  border-radius: 14px;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+  font-size: 0.92rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+}
+
+.btn-cancel-launch:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.32);
+  border-color: rgba(239, 68, 68, 0.7);
+  color: #fff;
+}
+
+.btn-cancel-launch:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.btn-cancel-java {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+}
+
+.btn-cancel-java:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.3);
+  border-color: rgba(239, 68, 68, 0.7);
+  color: #fff;
+}
+
+.blur-control-box {
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+
+.blur-value-badge {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--accent-cyan);
+  background: rgba(6, 182, 212, 0.14);
+  border: 1px solid rgba(6, 182, 212, 0.35);
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+
+.blur-slider {
+  width: 100%;
+  accent-color: var(--accent-cyan);
+  cursor: pointer;
+}
+
+.blur-hint {
+  margin-top: 6px;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.java-source-select {
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  color: #fff;
+  font-size: 0.8rem;
+  outline: none;
+  cursor: pointer;
+}
+
+.java-source-select:focus {
+  border-color: var(--accent-cyan);
 }
 
 /* Startup Splash Screen */

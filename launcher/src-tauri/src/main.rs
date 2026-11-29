@@ -19,7 +19,11 @@ use std::sync::Arc;
 use ui_bridge::UiHandle;
 
 fn default_mirror_source() -> String {
-    "github".into()
+    "gitlab".into()
+}
+
+fn default_java_source() -> String {
+    "auto".into()
 }
 
 fn default_true() -> bool {
@@ -40,6 +44,8 @@ pub struct LaunchRequest {
     pub java_path: String,
     #[serde(default = "default_true", rename = "strictJavaCheck")]
     pub strict_java_check: bool,
+    #[serde(default = "default_java_source", rename = "javaSource")]
+    pub java_source: String,
     #[serde(rename = "manifestUrl")]
     pub manifest_url: String,
     #[serde(default = "default_mirror_source", rename = "mirrorSource")]
@@ -136,7 +142,7 @@ async fn cmd_fetch_manifest_info(
         .user_agent("Eternum-Launcher/1.0")
         .build()
         .map_err(|e| e.to_string())?;
-    let mirror = mirror_source.as_deref().unwrap_or("github");
+    let mirror = mirror_source.as_deref().unwrap_or("gitlab");
     let (manifest, _) = fetch_manifest_json(&client, &manifest_url, mirror).await?;
 
     let game_dir = game_launcher::get_game_dir();
@@ -217,14 +223,30 @@ async fn cmd_detect_java_installations(
     Ok(game_launcher::scan_java_installations(&game_dir, required_major).await)
 }
 
-async fn cmd_install_java_runtime(app: UiHandle, major: u32) -> Result<String, String> {
+async fn cmd_install_java_runtime(
+    app: UiHandle,
+    state: RunningGameState,
+    major: u32,
+    java_source: Option<String>,
+) -> Result<String, String> {
+    state.reset_cancel();
     let client = reqwest::Client::builder()
         .user_agent("Eternum-Launcher/1.0")
         .build()
         .map_err(|e| e.to_string())?;
     let game_dir = game_launcher::get_game_dir();
     fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
-    game_launcher::install_temurin_java(&app, &client, &game_dir, major, false).await
+    let src = java_source.as_deref().unwrap_or("auto");
+    game_launcher::install_temurin_java(
+        &app,
+        &client,
+        &game_dir,
+        major,
+        false,
+        src,
+        state.cancel_flag(),
+    )
+    .await
 }
 
 async fn cmd_start_sync_and_launch(
@@ -235,6 +257,7 @@ async fn cmd_start_sync_and_launch(
     if state.is_running() {
         return Err("Игра уже запущена!".into());
     }
+    state.reset_cancel();
 
     let client = reqwest::Client::builder()
         .user_agent("Eternum-Launcher/1.0")
@@ -242,12 +265,8 @@ async fn cmd_start_sync_and_launch(
         .map_err(|e| e.to_string())?;
 
     let (primary_manifest_url, _) =
-        downloader::resolve_mirror_urls(&request.manifest_url, &request.mirror_source);
-    let source_label = if request.mirror_source.eq_ignore_ascii_case("gitlab") {
-        "GitLab"
-    } else {
-        "GitHub"
-    };
+        downloader::resolve_mirror_urls(&request.manifest_url, "gitlab");
+    let source_label = "GitLab";
 
     let _ = app.emit(
         "download-progress",
@@ -283,8 +302,15 @@ async fn cmd_start_sync_and_launch(
         },
     );
 
-    downloader::sync_files(&app, &client, &game_dir, &manifest.files, &request.mirror_source)
-        .await?;
+    downloader::sync_files(
+        &app,
+        &client,
+        &game_dir,
+        &manifest.files,
+        "gitlab",
+        state.cancel_flag(),
+    )
+    .await?;
 
     let resolved_java = game_launcher::ensure_loader_installed(
         &app,
@@ -292,7 +318,9 @@ async fn cmd_start_sync_and_launch(
         &game_dir,
         &request.java_path,
         request.strict_java_check,
+        &request.java_source,
         &manifest,
+        state.cancel_flag(),
     )
     .await?;
 
@@ -374,8 +402,19 @@ mod tauri_commands {
     }
 
     #[tauri::command]
-    pub async fn install_java_runtime(app: AppHandle, major: u32) -> Result<String, String> {
-        cmd_install_java_runtime(UiHandle::from_tauri(app), major).await
+    pub async fn install_java_runtime(
+        app: AppHandle,
+        state: tauri::State<'_, RunningGameState>,
+        major: u32,
+        java_source: Option<String>,
+    ) -> Result<String, String> {
+        cmd_install_java_runtime(UiHandle::from_tauri(app), state.inner().clone(), major, java_source).await
+    }
+
+    #[tauri::command]
+    pub async fn cancel_launch(state: tauri::State<'_, RunningGameState>) -> Result<(), String> {
+        state.request_cancel();
+        Ok(())
     }
 
     #[tauri::command]
@@ -452,8 +491,16 @@ fn dispatch_web_command(
             }
             "install_java_runtime" => {
                 let major = args["major"].as_u64().unwrap_or(21) as u32;
-                let res = cmd_install_java_runtime(ui, major).await?;
+                let java_source = args["javaSource"]
+                    .as_str()
+                    .or_else(|| args["java_source"].as_str())
+                    .map(|s| s.to_string());
+                let res = cmd_install_java_runtime(ui, state, major, java_source).await?;
                 serde_json::to_value(res).map_err(|e| e.to_string())
+            }
+            "cancel_launch" => {
+                state.request_cancel();
+                Ok(Value::Null)
             }
             "stop_game" => {
                 state.stop()?;
@@ -499,6 +546,7 @@ fn main() {
                 tauri_commands::save_launcher_log,
                 tauri_commands::detect_java_installations,
                 tauri_commands::install_java_runtime,
+                tauri_commands::cancel_launch,
                 tauri_commands::start_sync_and_launch,
                 tauri_commands::stop_game
             ])

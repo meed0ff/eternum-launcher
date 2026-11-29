@@ -147,10 +147,13 @@
           </div>
         </div>
 
-        <button id="btn-play" class="btn-play">
-          <span class="play-icon" id="play-icon">▶</span>
-          <span class="play-text" id="play-text">ИГРАТЬ</span>
-        </button>
+        <div class="play-actions-row">
+          <button id="btn-play" class="btn-play">
+            <span class="play-icon" id="play-icon">▶</span>
+            <span class="play-text" id="play-text">ИГРАТЬ</span>
+          </button>
+          <button type="button" id="btn-cancel-launch" class="btn-cancel-launch hidden" title="Отменить загрузку">✕ Отмена</button>
+        </div>
       </footer>
     </main>
 
@@ -199,28 +202,29 @@
           </div>
         </div>
 
-        <!-- Card 2: Mirror & Manifest -->
+        <!-- Card 2: GitLab Manifest & Visual Effects -->
         <div class="settings-card">
           <div class="settings-card-header">
             <span class="settings-card-icon">🌐</span>
             <div>
-              <h3>Источник и зеркало</h3>
-              <p>При недоступности основного зеркала выберите альтернативное</p>
+              <h3>Источник (GitLab) и эффекты</h3>
+              <p>Репозиторий сборки и настройка размытия интерфейса</p>
             </div>
           </div>
           <div class="form-group">
-            <label>Зеркало загрузки сборки:</label>
-            <div class="mirror-tabs" id="mirror-tabs">
-              <button type="button" class="mirror-btn active" data-mirror="github">GitHub</button>
-              <button type="button" class="mirror-btn" data-mirror="gitlab">GitLab (зеркало)</button>
-            </div>
-          </div>
-          <div class="form-group no-margin">
-            <label>URL манифеста (raw):</label>
+            <label>URL манифеста GitLab (raw):</label>
             <div class="java-input-row">
-              <input type="text" id="setting-manifest-url" value="https://raw.githubusercontent.com/meed0ff/eternum-modpack/main/manifest.json" />
+              <input type="text" id="setting-manifest-url" value="https://gitlab.com/meed0ff/eternum-modpack/-/raw/main/manifest.json" />
               <button type="button" id="btn-check-manifest" class="btn-secondary btn-compact" title="Проверить манифест">🔄</button>
             </div>
+          </div>
+          <div class="blur-control-box">
+            <div class="ram-header" style="margin-bottom: 8px;">
+              <span>Размытие интерфейса (Blur)</span>
+              <span class="blur-value-badge" id="blur-value-label">Выкл (0 px)</span>
+            </div>
+            <input type="range" id="setting-blur-slider" class="blur-slider" min="0" max="20" step="1" value="0" />
+            <p class="blur-hint">Выключено по умолчанию для максимальной плавности без лагов.</p>
           </div>
         </div>
 
@@ -235,8 +239,15 @@
               </div>
             </div>
             <div class="java-toolbar">
+              <select id="setting-java-source" class="java-source-select" title="Источник скачивания Java">
+                <option value="auto">Авто (Adoptium → Azul → Liberica)</option>
+                <option value="adoptium">Adoptium (Eclipse Temurin)</option>
+                <option value="azul">Azul Zulu</option>
+                <option value="liberica">BellSoft Liberica</option>
+              </select>
               <button type="button" id="btn-java-rescan" class="btn-secondary btn-compact">🔄 Найти Java в системе</button>
               <button type="button" id="btn-java-install" class="btn-secondary btn-compact">⬇ Скачать Java <span id="java-install-ver">21</span></button>
+              <button type="button" id="btn-java-cancel" class="btn-secondary btn-compact btn-cancel-java hidden">✕ Отмена</button>
             </div>
           </div>
 

@@ -33,6 +33,7 @@ const ramPresetBtns = Array.from(document.querySelectorAll(".ram-preset-btn"));
 let currentRamGb = 6;
 
 const btnPlay = document.getElementById("btn-play");
+const btnCancelLaunch = document.getElementById("btn-cancel-launch");
 const playIconEl = document.getElementById("play-icon");
 const playTextEl = document.getElementById("play-text");
 const progressContainer = document.getElementById("progress-container");
@@ -75,14 +76,19 @@ const btnSettingsBack = document.getElementById("btn-settings-back");
 const btnSaveSettings = document.getElementById("btn-save-settings");
 const settingManifestUrl = document.getElementById("setting-manifest-url");
 const btnCheckManifest = document.getElementById("btn-check-manifest");
-const mirrorBtns = Array.from(document.querySelectorAll(".mirror-btn"));
-let currentMirror = "github";
+const settingBlurSlider = document.getElementById("setting-blur-slider");
+const blurValueLabel = document.getElementById("blur-value-label");
+const settingJavaSource = document.getElementById("setting-java-source");
+let currentMirror = "gitlab";
+let currentBlurPx = 0;
+let currentJavaSource = "auto";
 const settingJavaPath = document.getElementById("setting-java-path");
 const settingStrictJava = document.getElementById("setting-strict-java");
 const javaReqHint = document.getElementById("java-req-hint");
 const btnAutoJava = document.getElementById("btn-auto-java");
 const btnJavaRescan = document.getElementById("btn-java-rescan");
 const btnJavaInstall = document.getElementById("btn-java-install");
+const btnJavaCancel = document.getElementById("btn-java-cancel");
 const javaTableBody = document.getElementById("java-table-body");
 const btnOpenGameFolder = document.getElementById("btn-open-game-folder");
 const btnOpenLogsFolder = document.getElementById("btn-open-logs-folder");
@@ -522,36 +528,41 @@ if (btnCheckManifest) {
   });
 }
 
-function convertManifestMirrorUrl(url, mirror) {
+function convertManifestMirrorUrl(url) {
   const trimmed = (url || "").trim();
   if (!trimmed) return trimmed;
-  if (mirror === "gitlab") {
-    const ghMatch = trimmed.match(/^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/);
-    if (ghMatch) {
-      return `https://gitlab.com/${ghMatch[1]}/${ghMatch[2]}/-/raw/${ghMatch[3]}/${ghMatch[4]}`;
-    }
-  } else {
-    const glMatch = trimmed.match(/^https:\/\/gitlab\.com\/(.+?)\/-\/raw\/(.+)$/);
-    if (glMatch) {
-      return `https://raw.githubusercontent.com/${glMatch[1]}/${glMatch[2]}`;
-    }
+  const ghMatch = trimmed.match(/^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/);
+  if (ghMatch) {
+    return `https://gitlab.com/${ghMatch[1]}/${ghMatch[2]}/-/raw/${ghMatch[3]}/${ghMatch[4]}`;
   }
   return trimmed;
 }
 
-function setMirrorSource(mirror, updateUrl = true) {
-  currentMirror = mirror === "gitlab" ? "gitlab" : "github";
-  for (const btn of mirrorBtns) {
-    btn.classList.toggle("active", btn.dataset.mirror === currentMirror);
+function applyBlur(px, persist = true) {
+  const parsed = parseInt(px, 10);
+  const val = Number.isNaN(parsed) ? 0 : Math.min(20, Math.max(0, parsed));
+  currentBlurPx = val;
+  document.documentElement.style.setProperty("--glass-backdrop", val > 0 ? `blur(${val}px)` : "none");
+  document.documentElement.style.setProperty("--anim-blur", val > 0 ? `${Math.min(12, val)}px` : "0px");
+  if (settingBlurSlider) settingBlurSlider.value = String(val);
+  if (blurValueLabel) {
+    blurValueLabel.textContent = val === 0 ? "Выкл (0 px)" : `${val} px`;
   }
-  if (updateUrl && settingManifestUrl) {
-    settingManifestUrl.value = convertManifestMirrorUrl(settingManifestUrl.value, currentMirror);
+  if (persist) {
+    localStorage.setItem("eternum_blur_px", String(val));
   }
 }
 
-for (const btn of mirrorBtns) {
-  btn.addEventListener("click", () => {
-    setMirrorSource(btn.dataset.mirror, true);
+if (settingBlurSlider) {
+  settingBlurSlider.addEventListener("input", (e) => {
+    applyBlur(e.target.value, true);
+  });
+}
+
+if (settingJavaSource) {
+  settingJavaSource.addEventListener("change", (e) => {
+    currentJavaSource = e.target.value || "auto";
+    localStorage.setItem("eternum_java_source", currentJavaSource);
   });
 }
 
@@ -569,6 +580,10 @@ function inferRequiredJavaFromMc(mcVersion) {
 }
 
 function updateJavaInstallButtonState() {
+  if (btnJavaCancel) {
+    btnJavaCancel.classList.toggle("hidden", !isJavaDownloading);
+    if (!isJavaDownloading) btnJavaCancel.disabled = false;
+  }
   if (!btnJavaInstall) return;
   if (isJavaDownloading) {
     btnJavaInstall.disabled = true;
@@ -673,10 +688,11 @@ if (btnJavaInstall) {
     updateJavaInstallButtonState();
     try {
       const installedPath = await window.__TAURI__.core.invoke("install_java_runtime", {
-        major: requiredJavaMajor
+        major: requiredJavaMajor,
+        javaSource: currentJavaSource
       });
       if (settingJavaPath) settingJavaPath.value = installedPath;
-      showToast(`Java ${requiredJavaMajor} (Eclipse Temurin) готова!`, "success");
+      showToast(`Java ${requiredJavaMajor} готова!`, "success");
       addLog(`Java ${requiredJavaMajor} готова: ${installedPath}`, "success");
       await scanSystemJavas();
     } catch (err) {
@@ -689,16 +705,33 @@ if (btnJavaInstall) {
   });
 }
 
+if (btnJavaCancel) {
+  btnJavaCancel.addEventListener("click", async () => {
+    if (!hasTauri || !isJavaDownloading) return;
+    btnJavaCancel.disabled = true;
+    addLog("Отмена загрузки Java...", "info");
+    try {
+      await window.__TAURI__.core.invoke("cancel_launch");
+    } catch (_) {}
+  });
+}
+
 btnSaveSettings.addEventListener("click", () => {
   setRamGb(ramInput ? ramInput.value : currentRamGb);
-  localStorage.setItem("astral_mirror", currentMirror);
+  applyBlur(settingBlurSlider ? settingBlurSlider.value : currentBlurPx, true);
+  if (settingJavaSource) {
+    currentJavaSource = settingJavaSource.value || "auto";
+    localStorage.setItem("eternum_java_source", currentJavaSource);
+  }
+  settingManifestUrl.value = convertManifestMirrorUrl(settingManifestUrl.value);
+  localStorage.setItem("astral_mirror", "gitlab");
   localStorage.setItem("astral_manifest_url", settingManifestUrl.value);
   localStorage.setItem("astral_java_path", settingJavaPath.value.trim() || "auto");
   if (settingStrictJava) {
     localStorage.setItem("astral_strict_java", settingStrictJava.checked ? "1" : "0");
   }
   closeSettingsView();
-  addLog(`Настройки сохранены (RAM: ${currentRamGb} GB, зеркало: ${currentMirror === "gitlab" ? "GitLab" : "GitHub"}, Java: ${settingJavaPath.value.trim() || "auto"}).`);
+  addLog(`Настройки сохранены (RAM: ${currentRamGb} GB, Blur: ${currentBlurPx}px, Java: ${settingJavaPath.value.trim() || "auto"}, источник Java: ${currentJavaSource}).`);
   showToast("Настройки сохранены", "success");
   refreshManifestMetadata();
 });
@@ -735,6 +768,10 @@ function setProgress(percent, status) {
 
 function setPlayButtonMode(mode) {
   gameState = mode;
+  if (btnCancelLaunch) {
+    btnCancelLaunch.classList.toggle("hidden", mode !== "launching");
+    if (mode !== "launching") btnCancelLaunch.disabled = false;
+  }
   if (mode === "running") {
     btnPlay.disabled = false;
     btnPlay.classList.add("btn-stop");
@@ -817,8 +854,9 @@ btnPlay.addEventListener("click", async () => {
     ramGb: currentRamGb,
     javaPath: settingJavaPath.value.trim() || "auto",
     strictJavaCheck: settingStrictJava ? settingStrictJava.checked : true,
-    manifestUrl: settingManifestUrl.value.trim(),
-    mirrorSource: currentMirror
+    javaSource: currentJavaSource,
+    manifestUrl: convertManifestMirrorUrl(settingManifestUrl.value.trim()),
+    mirrorSource: "gitlab"
   };
 
   if (hasTauri) {
@@ -842,12 +880,24 @@ btnPlay.addEventListener("click", async () => {
   }
 });
 
+if (btnCancelLaunch) {
+  btnCancelLaunch.addEventListener("click", async () => {
+    if (!hasTauri || gameState !== "launching") return;
+    btnCancelLaunch.disabled = true;
+    addLog("Отмена загрузки...", "info");
+    setProgress(0, "Отмена загрузки...");
+    try {
+      await window.__TAURI__.core.invoke("cancel_launch");
+    } catch (_) {}
+  });
+}
+
 function simulateLaunch() {
   const steps = [
-    { p: 15, s: "Сверка манифеста с GitHub..." },
-    { p: 35, s: "Проверка модов с Modrinth CDN..." },
+    { p: 15, s: "Сверка манифеста с GitLab..." },
+    { p: 35, s: "Проверка модов из GitLab..." },
     { p: 65, s: "Сверка конфигурационных файлов..." },
-    { p: 85, s: "Проверка библиотек Fabric..." },
+    { p: 85, s: "Проверка библиотек..." },
     { p: 100, s: "Запуск Minecraft!" }
   ];
   let idx = 0;
@@ -955,15 +1005,22 @@ function initLauncher() {
       } catch (_) {}
     }
 
-    // Restore Settings
-    const savedMirror = localStorage.getItem("astral_mirror");
-    setMirrorSource(savedMirror || "github", false);
-
+    // Restore Settings (GitLab only, Blur off by default)
+    currentMirror = "gitlab";
     const savedManifestUrl = localStorage.getItem("astral_manifest_url");
     if (savedManifestUrl && !savedManifestUrl.includes("YourGithubUsername")) {
-      settingManifestUrl.value = savedManifestUrl;
-    } else if (currentMirror === "gitlab") {
-      settingManifestUrl.value = convertManifestMirrorUrl(settingManifestUrl.value, "gitlab");
+      settingManifestUrl.value = convertManifestMirrorUrl(savedManifestUrl);
+    } else {
+      settingManifestUrl.value = convertManifestMirrorUrl(settingManifestUrl.value);
+    }
+
+    const savedBlurPx = localStorage.getItem("eternum_blur_px");
+    applyBlur(savedBlurPx !== null ? savedBlurPx : 0, false);
+
+    const savedJavaSource = localStorage.getItem("eternum_java_source");
+    if (savedJavaSource && settingJavaSource) {
+      currentJavaSource = savedJavaSource;
+      settingJavaSource.value = savedJavaSource;
     }
 
     const savedJavaPath = localStorage.getItem("astral_java_path");
