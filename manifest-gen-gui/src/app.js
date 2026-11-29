@@ -78,15 +78,13 @@ let fetchedVersions = [];
 let versionRequestSeq = 0;
 let isManagementLocked = false;
 let syncCheckSeq = 0;
-let currentProvider = "gitlab";
 const tokensByProvider = { gitlab: "" };
 
 function getEffectiveToken() {
   return (gitlabTokenInput ? gitlabTokenInput.value : tokensByProvider.gitlab || "").trim();
 }
 
-function setProvider(_provider, { sync = false } = {}) {
-  currentProvider = "gitlab";
+function setProvider({ sync = false } = {}) {
   localStorage.setItem("eternum_manager_target", "gitlab");
   const label = "GitLab";
 
@@ -783,7 +781,7 @@ async function initApp() {
     const savedGlToken = await window.__TAURI__.core.invoke("load_gitlab_token");
     tokensByProvider.gitlab = savedGlToken || "";
     if (gitlabTokenInput) gitlabTokenInput.value = tokensByProvider.gitlab;
-    setProvider("gitlab", { sync: false });
+    setProvider({ sync: false });
     const initialDir = await window.__TAURI__.core.invoke("detect_initial_dir");
     await loadFolderOverview(initialDir);
   } catch (err) {
