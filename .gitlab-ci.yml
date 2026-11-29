@@ -172,7 +172,27 @@ publish-release:
         set -- "$@" --assets-link "{\"name\":\"${name}\",\"url\":\"${PKG_BASE}/${name}\",\"link_type\":\"package\"}"
       done
       if curl -sf --header "JOB-TOKEN: ${CI_JOB_TOKEN}" "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/releases/${CI_COMMIT_TAG}" >/dev/null; then
-        echo "Release ${CI_COMMIT_TAG} already exists on GitLab."
+        echo "Release ${CI_COMMIT_TAG} already exists; attaching missing assets instead of skipping."
+        # A re-run (e.g. after a retried build-windows) must still publish its artifacts,
+        # otherwise the release silently keeps the asset set from the first successful run.
+        EXISTING=$(curl -sf --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+          "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/releases/${CI_COMMIT_TAG}" \
+          | tr ',' '\n' | sed -n 's/.*"name":"\([^"]*\)".*/\1/p')
+        for f in release-linux/* release-fedora/* release-win/*; do
+          [ -f "$f" ] || continue
+          name=$(basename "$f")
+          if printf '%s\n' "$EXISTING" | grep -qxF "$name"; then
+            echo "Asset ${name} already linked."
+            continue
+          fi
+          echo "Linking missing asset ${name}"
+          curl --fail --silent --show-error --request POST \
+            --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+            --form-string "name=${name}" \
+            --form-string "url=${PKG_BASE}/${name}" \
+            --form-string "link_type=package" \
+            "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/releases/${CI_COMMIT_TAG}/assets/links"
+        done
         exit 0
       fi
       NOTES=""
